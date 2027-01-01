@@ -174,6 +174,26 @@ int main() {
     Load();
     assert(Get().frame_gen && Get().menus_16x9 && Get().skip_intro);
     Get().frame_gen = Get().menus_16x9 = Get().skip_intro = false;
+    assert(!Get().hdr && Get().hdr_brightness == 0 && Get().hdr_highlights == 0);
+    Get().hdr = true;
+    Get().hdr_brightness = 250;
+    Get().hdr_highlights = 2;
+    Save();
+    Get().hdr = false;
+    Get().hdr_brightness = Get().hdr_highlights = 0;
+    Load();
+    assert(Get().hdr && Get().hdr_brightness == 250 && Get().hdr_highlights == 2);
+    Get().hdr = false;
+    Get().hdr_brightness = Get().hdr_highlights = 0;
+    {
+        using Ps4RtGraphics::HdrLight;
+        const auto same = HdrLight(0, 0, 240.0f, 1000.0f);
+        assert(same.white == 240.0f && same.peak == 240.0f); // as Windows, nothing raised
+        assert(HdrLight(0, 0, 0.0f, 0.0f).white == 203.0f);  // display says nothing
+        assert(HdrLight(200, 2, 240.0f, 1000.0f).peak == 500.0f);
+        assert(HdrLight(200, 2, 240.0f, 450.0f).peak == 450.0f); // within the display
+        assert(HdrLight(400, 1, 240.0f, 300.0f).peak == 400.0f); // never below white
+    }
     Save();
     unlink(path);
     std::puts("PASS: native-scene settings persistence, native-port defaults, resolution choices and the pending game-language protocol");

@@ -4,6 +4,7 @@
 // apply through "Apply and restart". The launcher reads and writes the same keys.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <string_view>
 
@@ -114,6 +115,18 @@ inline int FrameGenLimit(int hz, int cap, int rate) {
     if (!cap) return hz >= 2 * rate ? rate : 0;
     const int half = (hz - hz * hz / 3600) / 2;
     return half >= 45 ? std::min(cap, half) : 0;
+}
+
+/// HDR output (hdr_output.frag): nits of SDR white and the nits highlights may reach (white: none
+/// are raised). `brightness`: the menu's nits, 0 as Windows shows SDR windows (`display_white`).
+/// `highlights`: 0 original, 1 up to 1.6 and 2 up to 2.5 times white, within `display_peak` (0 when
+/// the display does not say).
+struct HdrLightLevels { float white, peak; };
+inline HdrLightLevels HdrLight(int brightness, int highlights, float display_white, float display_peak) {
+    const float white = brightness > 0 ? float(brightness) : display_white >= 40.0f ? display_white : 203.0f;
+    const float wanted = white * (highlights == 2 ? 2.5f : highlights == 1 ? 1.6f : 1.0f);
+    const float peak = display_peak > 0.0f ? std::min(wanted, display_peak) : wanted;
+    return {white, std::max(white, peak)};
 }
 
 /// The present thread's frame limit: never above the engine rate the patches applied, since the

@@ -84,6 +84,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.reactive_max = Clamp(f, 0.0f, 1.0f);
     } else if (key == "debug_view") {
         v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
+    } else if (key == "hdr") {
+        v.hdr = i != 0;
+    } else if (key == "hdr_brightness") {
+        v.hdr_brightness = i <= 0 ? 0 : std::clamp(i, 80, 1000);
+    } else if (key == "hdr_highlights") {
+        v.hdr_highlights = std::clamp(i, 0, 2);
     } else if (key == "title_art") {
         v.title_art = i != 0;
     } else if (key == "skip_intro") {
@@ -383,6 +389,8 @@ void Save() {
     std::fprintf(file, "graphics_preset=%d\n", v.graphics_preset.load());
     std::fprintf(file, "game_aa=%d\n", v.game_aa.load());
     std::fprintf(file, "frame_gen=%d\n", int(v.frame_gen.load()));
+    std::fprintf(file, "hdr=%d\nhdr_brightness=%d\nhdr_highlights=%d\n", int(v.hdr.load()),
+                 v.hdr_brightness.load(), v.hdr_highlights.load());
     for (int o = 0; o < Ps4RtEffects::OptionCount; ++o)
         std::fprintf(file, "fx_%s=%d\n", Ps4RtEffects::Options[o].key, v.effects[o].load());
     std::fprintf(file, "fsr_jitter=%d\n", int(v.fsr_jitter.load()));

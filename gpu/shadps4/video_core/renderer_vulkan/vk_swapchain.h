@@ -88,6 +88,15 @@ public:
 
     void SetHDR(bool hdr);
 
+    /// ps4rt: HDR10 output of the game's SDR picture (Ps4RtSettings::hdr), separate from a game
+    /// that renders HDR itself. Recreates the swapchain when it changed; false when the surface
+    /// does not offer HDR10 (Windows HDR is off). Present thread only.
+    bool SetHdrOutput(bool on);
+    bool HdrOutput() const {
+        return hdr_output;
+    }
+    vk::Format HdrFormat() const;
+
     /// ps4rt: VSync from the in-game menu (Ps4RtSettings::vsync); recreates the swapchain when it
     /// changed. Present thread only.
     void UpdateVsync();
@@ -138,6 +147,7 @@ private:
     u32 frame_index = 0;
     bool needs_recreation = true;
     bool needs_hdr = false;    // The game requested HDR swapchain
+    bool hdr_output = false;   ///< ps4rt: see SetHdrOutput
     bool supports_hdr = false; // SC supports HDR output
 };
 

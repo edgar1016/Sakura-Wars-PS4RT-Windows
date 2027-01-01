@@ -12,6 +12,7 @@
 
 #include "core/libraries/videoout/buffer.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
+#include "video_core/renderer_vulkan/host_passes/hdr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -139,6 +140,7 @@ private:
     HostPasses::FsrPass::Settings fsr_settings{};
     HostPasses::PostProcessingPass::Settings pp_settings{};
     HostPasses::PostProcessingPass pp_pass;
+    HostPasses::HdrPass hdr_pass; ///< ps4rt: present thread
     AmdGpu::Liverpool* liverpool;
     Scheduler draw_scheduler;
     std::deque<u64> recent_frame_ticks; ///< ps4rt: PS4RT_FRAMES_AHEAD bound (PrepareFrame)
@@ -162,6 +164,9 @@ private:
     std::chrono::nanoseconds frame_interval{};
     // Present thread:
     std::chrono::steady_clock::time_point last_shown{};
+    bool hdr_refused{}; ///< the surface had no HDR10 format; asked again when HDR is switched
+    /// The swapchain follows the HDR option and the HDR switch of Windows.
+    void UpdateHdrOutput();
 };
 
 } // namespace Vulkan

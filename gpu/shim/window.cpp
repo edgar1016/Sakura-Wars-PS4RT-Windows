@@ -130,6 +130,20 @@ bool WindowSDL::PollEvents() {
     if (const int mode = Ps4RtSettings::Get().display_mode; mode != display_mode) {
         ApplyDisplayMode(mode);
     }
+    {
+        // HDR of the display the window is on; SDL follows the switch of Windows. Its SDR white
+        // is in units of 80 nits, the headroom in units of SDR white.
+        auto& s = Ps4RtSettings::Get();
+        const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+        const float white = 80.0f * SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
+        s.hdr_display_white = white;
+        s.hdr_display_peak = white * SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
+        const bool on = SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+        if (s.hdr_display.exchange(on) != on) {
+            std::printf("Display: HDR %s, SDR white %.0f nits, peak %.0f nits\n", on ? "on" : "off",
+                        s.hdr_display_white.load(), s.hdr_display_peak.load());
+        }
+    }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {

@@ -579,6 +579,30 @@ void GameAaRow() {
               "without an upscaler. Overrides the graphics preset's choice. Applies live.");
 }
 
+// HDR output, while HDR is on in Windows (or was chosen before). Live.
+void HdrRows() {
+    auto& s = Ps4RtSettings::Get();
+    if (!s.hdr_display && !s.hdr) return;
+    CheckRow("HDR output", s.hdr,
+             s.hdr_display
+                 ? "Shows the game through HDR with the dark tones it has in SDR. Without it, Windows "
+                   "brightens SDR games near black while HDR is on, which makes noise in dark videos "
+                   "visible. Applies live."
+                 : "No effect now: HDR is off in Windows for this display.");
+    if (!s.hdr || !s.hdr_display) return;
+    static const char* const brightness_labels[] = {"Same as Windows", "120 nits", "160 nits", "200 nits",
+                                                    "250 nits", "300 nits", "400 nits"};
+    static constexpr int brightness[] = {0, 120, 160, 200, 250, 300, 400};
+    ChoiceRow("HDR brightness", s.hdr_brightness, brightness_labels, brightness, 7,
+              "How bright white is. Same as Windows follows \"SDR content brightness\" in the HDR "
+              "settings of Windows. Applies live.");
+    static const char* const highlight_labels[] = {"Original", "Brighter", "Brightest"};
+    ChoiceRow("HDR highlights", s.hdr_highlights, highlight_labels, nullptr, 3,
+              "Raises the brightest parts of the picture above white, up to what the display can show. "
+              "The game itself is not made in HDR, so white text and menus get brighter too. "
+              "Applies live.");
+}
+
 // The game's own effects (ps4rt_effect_options.h), once the game's hook is found. Live.
 void EffectsPage() {
     auto& s = Ps4RtSettings::Get();
@@ -637,6 +661,7 @@ void CompactGraphics() {
         ChoiceRow("Display mode", s.display_mode, Ps4RtGraphics::DisplayModeNames.data(),
                   nullptr, Ps4RtGraphics::DisplayModeCount,
                   "Windowed, borderless window or fullscreen. Applies immediately.");
+        HdrRows();
         int scene_w, scene_h;
         Ps4RtSettings::SceneSize(scene_w, scene_h);
         if (scene_w * 9 > scene_h * 16 + 9) {

@@ -11,6 +11,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 
 namespace Vulkan {
@@ -52,7 +53,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const u32 queue_family_indices_count = exclusive ? 1u : 2u;
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
-    const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
+    const auto format = needs_hdr || hdr_output ? SURFACE_FORMAT_HDR : surface_format;
     const vk::SwapchainCreateInfoKHR swapchain_info = {
         .surface = surface,
         .minImageCount = image_count,
@@ -102,6 +103,29 @@ void Swapchain::SetHDR(bool hdr) {
     Recreate(width, height);
     ImGui::Core::OnSurfaceFormatChange(needs_hdr ? SURFACE_FORMAT_HDR.format
                                                  : surface_format.format);
+}
+
+vk::Format Swapchain::HdrFormat() const {
+    return SURFACE_FORMAT_HDR.format;
+}
+
+bool Swapchain::SetHdrOutput(bool on) {
+    if (on == hdr_output) {
+        return true;
+    }
+    if (on) {
+        // Asked anew: what the surface offers follows the HDR switch of Windows.
+        const auto [result, formats] = instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
+        if (result != vk::Result::eSuccess ||
+            std::find(formats.begin(), formats.end(), SURFACE_FORMAT_HDR) == formats.end()) {
+            return false;
+        }
+    }
+    // Recreate waits for the whole device, which no other thread may submit to meanwhile.
+    std::scoped_lock submit_lock{Scheduler::submit_mutex};
+    hdr_output = on;
+    Recreate(width, height);
+    return true;
 }
 
 bool Swapchain::AcquireNextImage() {
@@ -178,7 +202,8 @@ void Swapchain::FindPresentFormat() {
     // Try to find a suitable format.
     for (const vk::SurfaceFormatKHR& sformat : formats) {
         vk::Format format = sformat.format;
-        if (format != vk::Format::eR8G8B8A8Unorm && format != vk::Format::eB8G8R8A8Unorm) {
+        if ((format != vk::Format::eR8G8B8A8Unorm && format != vk::Format::eB8G8R8A8Unorm) ||
+            sformat.colorSpace != vk::ColorSpaceKHR::eSrgbNonlinear) {
             continue;
         }
 
@@ -324,7 +349,7 @@ void Swapchain::SetupImages() {
         auto [im_view_result, im_view] = device.createImageView(vk::ImageViewCreateInfo{
             .image = images[i],
             .viewType = vk::ImageViewType::e2D,
-            .format = needs_hdr ? SURFACE_FORMAT_HDR.format : surface_format.format,
+            .format = needs_hdr || hdr_output ? SURFACE_FORMAT_HDR.format : surface_format.format,
             .subresourceRange =
                 {
                     .aspectMask = vk::ImageAspectFlagBits::eColor,

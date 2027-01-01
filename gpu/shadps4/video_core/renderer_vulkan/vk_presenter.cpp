@@ -928,9 +928,27 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 }
 
+void Presenter::UpdateHdrOutput() {
+    const auto& settings = Ps4RtSettings::Get();
+    const bool want = settings.hdr && settings.hdr_display;
+    if (!want) {
+        hdr_refused = false;
+    }
+    if (want == swapchain.HdrOutput() || (want && hdr_refused)) {
+        return;
+    }
+    if (swapchain.SetHdrOutput(want)) {
+        std::printf("HDR output: %s\n", want ? "on" : "off");
+    } else {
+        hdr_refused = true;
+        std::printf("HDR output: the window's surface does not offer HDR10\n");
+    }
+}
+
 bool Presenter::Show(Frame* frame, vk::Image picture, bool last) {
     // Recreate the swapchain if the window was resized.
     swapchain.UpdateVsync();
+    UpdateHdrOutput();
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
@@ -954,8 +972,19 @@ bool Presenter::Show(Frame* frame, vk::Image picture, bool last) {
     }
 
     // ps4rt: the game frame is blitted (letterboxed) straight into the swapchain image.
-    const vk::Image swapchain_image = swapchain.Image();
+    // HDR output: into the HDR pass's SDR image instead, which the pass then converts.
     auto& scheduler = present_scheduler;
+    const bool hdr = swapchain.HdrOutput();
+    if (hdr && !hdr_pass.Fits(swapchain.GetExtent())) {
+        scheduler.Finish();
+        hdr_pass.Prepare(instance.GetDevice(), instance.GetAllocator(), swapchain.GetExtent(),
+                         swapchain.GetSurfaceFormat().format, swapchain.HdrFormat());
+    }
+    const vk::Image swapchain_image = hdr ? hdr_pass.Image() : swapchain.Image();
+    const vk::ImageView swapchain_view = hdr ? hdr_pass.View() : swapchain.ImageView();
+    const auto finished_layout =
+        hdr ? vk::ImageLayout::eShaderReadOnlyOptimal : vk::ImageLayout::ePresentSrcKHR;
+    const auto finished_access = hdr ? vk::AccessFlagBits::eShaderRead : vk::AccessFlagBits::eNone;
     const auto cmdbuf = scheduler.CommandBuffer();
 
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
@@ -1022,10 +1051,10 @@ bool Presenter::Show(Frame* frame, vk::Image picture, bool last) {
                 .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
                 .dstAccessMask = overlay ? vk::AccessFlagBits::eColorAttachmentRead |
                                                vk::AccessFlagBits::eColorAttachmentWrite
-                                         : vk::AccessFlagBits::eNone,
+                                         : finished_access,
                 .oldLayout = vk::ImageLayout::eTransferDstOptimal,
                 .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
-                                     : vk::ImageLayout::ePresentSrcKHR,
+                                     : finished_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = swapchain_image,
@@ -1046,20 +1075,45 @@ bool Presenter::Show(Frame* frame, vk::Image picture, bool last) {
                                vk::PipelineStageFlagBits::eAllCommands,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
         if (overlay) {
-            Ps4RtOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+            Ps4RtOverlay::Render(cmdbuf, swapchain_view, extent);
             const vk::ImageMemoryBarrier to_present{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eNone,
+                .dstAccessMask = finished_access,
                 .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
-                .newLayout = vk::ImageLayout::ePresentSrcKHR,
+                .newLayout = finished_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = swapchain_image,
                 .subresourceRange = color_range,
             };
             cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                                   vk::PipelineStageFlagBits::eBottomOfPipe,
+                                   hdr ? vk::PipelineStageFlagBits::eFragmentShader
+                                       : vk::PipelineStageFlagBits::eBottomOfPipe,
                                    vk::DependencyFlagBits::eByRegion, {}, {}, to_present);
+        }
+        if (hdr) {
+            vk::ImageMemoryBarrier target{
+                .srcAccessMask = vk::AccessFlagBits::eNone,
+                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = swapchain.Image(),
+                .subresourceRange = color_range,
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {}, {}, target);
+            const auto& settings = Ps4RtSettings::Get();
+            const auto light = Ps4RtGraphics::HdrLight(settings.hdr_brightness, settings.hdr_highlights,
+                                                       settings.hdr_display_white, settings.hdr_display_peak);
+            hdr_pass.Render(cmdbuf, swapchain.ImageView(), {light.white, light.peak});
+            target.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite;
+            target.dstAccessMask = vk::AccessFlagBits::eNone;
+            target.oldLayout = vk::ImageLayout::eColorAttachmentOptimal;
+            target.newLayout = vk::ImageLayout::ePresentSrcKHR;
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                                   vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, target);
         }
     }
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {

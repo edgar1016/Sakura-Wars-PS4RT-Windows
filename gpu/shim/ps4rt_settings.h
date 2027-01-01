@@ -73,6 +73,14 @@ struct Values {
     std::atomic<bool> title_art{true};   ///< ultrawide: the player's pictures beside the title (ps4rt_title_art.h)
     std::atomic<bool> skip_intro{false}; ///< no SEGA logo and opening movie at startup
     std::atomic<bool> menus_16x9{false}; ///< ultrawide: title and 2D screens stay 16:9, nothing stretched
+    /// HDR10 output of the SDR picture with SDR's own dark end (hdr_output.frag); live. Brightness
+    /// in nits of white, 0 as Windows shows SDR windows; highlights: Ps4RtGraphics::HdrLight.
+    std::atomic<bool> hdr{false};
+    std::atomic<int> hdr_brightness{0}, hdr_highlights{0};
+    /// Set by the window: HDR is on in Windows for the window's display, the nits of its SDR
+    /// white and of its brightest white.
+    std::atomic<bool> hdr_display{false};
+    std::atomic<float> hdr_display_white{0.0f}, hdr_display_peak{0.0f};
     /// Performance overlay (ps4rt_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.
