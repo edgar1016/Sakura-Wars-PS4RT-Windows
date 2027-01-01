@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 
 
@@ -41,6 +42,14 @@ struct Frame {
     bool is_hdr{false};
     u8 id{};
     vk::Format format{}; ///< ps4rt: of `image` (screenshots)
+    /// ps4rt: DLSS Frame Generation: the picture half way from the previous frame, shown first
+    /// when `has_generated`; `interval`: the game's smoothed time between frames.
+    VideoCore::UniqueImage generated;
+    vk::UniqueImageView generated_view;
+    u32 generated_width{}, generated_height{};
+    vk::Format generated_format{};
+    bool has_generated{};
+    std::chrono::nanoseconds interval{};
 };
 
 enum SchedulerType {
@@ -111,6 +120,11 @@ private:
 
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 
+    /// ps4rt: records DLSS Frame Generation for the finished `frame` (General layout).
+    void GenerateFrame(Frame* frame, vk::CommandBuffer cmdbuf);
+    /// Shows one picture of `frame`; `last`: the frame can be reused after it.
+    bool Show(Frame* frame, vk::Image picture, bool last);
+
     void SetExpectedGameSize(s32 width, s32 height);
 
 private:
@@ -142,6 +156,12 @@ private:
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
+    // ps4rt: Frame Generation. GPU thread:
+    bool frame_gen_history{}, frame_gen_failed{};
+    std::chrono::steady_clock::time_point last_prepared{};
+    std::chrono::nanoseconds frame_interval{};
+    // Present thread:
+    std::chrono::steady_clock::time_point last_shown{};
 };
 
 } // namespace Vulkan

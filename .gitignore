@@ -20,6 +20,10 @@
 !/Kagekidan.exe
 !/bin/
 !/bin/**
+# Optional DLSS DLLs (gpu/dlss_bridge/build.ps1): NVIDIA code, not part of this repository.
+/bin/ps4rt_dlss.dll
+/bin/nvngx_dlss.dll
+/bin/nvngx_dlssg.dll
 !/python/
 !/python/**
 

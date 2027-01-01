@@ -115,9 +115,18 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "anisotropy") {
         v.anisotropy = Ps4RtGraphics::ParseAnisotropy(i);
     } else if (key == "outlines") {
-        v.outlines = i == 2 ? 2 : 0; // Native (0) and Off (2)
+        v.outlines = i >= 2 && i <= 4 ? i : 0;
+    } else if (key.starts_with("fx_")) {
+        for (int o = 0; o < Ps4RtEffects::OptionCount; ++o) {
+            const auto& option = Ps4RtEffects::Options[o];
+            if (key.substr(3) == option.key) v.effects[o] = i >= 0 && i < option.count ? i : 0;
+        }
     } else if (key == "framerate") {
         v.framerate = Ps4RtGraphics::ParseFramerate(i);
+    } else if (key == "frame_gen") {
+        v.frame_gen = i != 0;
+    } else if (key == "game_aa") {
+        v.game_aa = value.empty() ? -1 : std::clamp(i, -1, 3);
     } else if (key == "graphics_preset") {
         v.graphics_preset = std::clamp(i, 0, 3);
     } else if (key == "vibration") {
@@ -250,11 +259,14 @@ bool GraphicsNeedRestart() {
 void SetSceneUpscaler(int selected, bool object_motion) {
     auto& v = Get();
     if (selected != UpscalerOff && selected != UpscalerFsr3 && selected != UpscalerFsr4 &&
-        selected != UpscalerFsr411 && selected != UpscalerFsr1) selected = UpscalerOff;
+        selected != UpscalerFsr411 && selected != UpscalerDlss && selected != UpscalerFsr1)
+        selected = UpscalerOff;
     const bool temporal = selected != UpscalerOff;
     // FSR 1 is spatial: no camera jitter and no motion vectors.
     const bool spatial = selected == UpscalerFsr1;
-    v.jitter = temporal && !spatial && v.fsr_jitter;
+    // DLSS always gets jitter: without it every frame samples the same points and it has no
+    // sub-pixel detail to smooth edges with. For FSR it stays the fsr_jitter= choice.
+    v.jitter = temporal && !spatial && (v.fsr_jitter || selected == UpscalerDlss);
     v.object_motion = temporal && !spatial && object_motion;
     v.reactive = false;
     v.spatial_aa = false;
@@ -294,7 +306,7 @@ void ConfigureDlssSupport(bool available, const char* problem) {
     if (v.upscaler == UpscalerDlss && !available) {
         std::printf("Upscaler: DLSS unavailable (%s); falling back to FSR 3.1\n",
                     kept.empty() ? "ps4rt_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
-        v.upscaler = UpscalerFsr3;
+        SetSceneUpscaler(UpscalerFsr3, false); // also FSR's own jitter choice
     }
 }
 
@@ -362,6 +374,10 @@ void Save() {
     std::fprintf(file, "outlines=%d\n", v.outlines.load());
     std::fprintf(file, "framerate=%d\n", v.framerate.load());
     std::fprintf(file, "graphics_preset=%d\n", v.graphics_preset.load());
+    std::fprintf(file, "game_aa=%d\n", v.game_aa.load());
+    std::fprintf(file, "frame_gen=%d\n", int(v.frame_gen.load()));
+    for (int o = 0; o < Ps4RtEffects::OptionCount; ++o)
+        std::fprintf(file, "fx_%s=%d\n", Ps4RtEffects::Options[o].key, v.effects[o].load());
     std::fprintf(file, "fsr_jitter=%d\n", int(v.fsr_jitter.load()));
     // Pending game language for ps4rt_launch.py (a PS4 system language ID); -1 keeps the
     // console language the game already uses.

@@ -432,6 +432,17 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     const bool fixed_limit = std::getenv("PS4RT_FPS_LIMIT") || EmulatorSettings.GetVblankFrequency() == 480;
     const auto current_limit = [&] {
         const auto& s = Ps4RtSettings::Get();
+        // Frame Generation shows twice as many frames as the game flips.
+        if (const int limit = s.frame_gen_limit; limit && s.variable_cap && !std::getenv("PS4RT_FPS_LIMIT")) {
+            return u32(s.fps_limit > 0 ? std::min(limit, s.fps_limit.load()) : limit);
+        }
+        // The variable frame rate modes: flips go out as they are ready, up to the cap, and just
+        // below the refresh rate on slower displays so that VRR stays engaged.
+        if (const u32 cap = u32(s.variable_cap); cap && !std::getenv("PS4RT_FPS_LIMIT")) {
+            const u32 hz = Ps4RtDisplayRefreshHz();
+            const u32 limit = hz > cap + 3 ? cap : hz - hz * hz / 3600;
+            return s.fps_limit > 0 ? std::min(limit, u32(s.fps_limit)) : limit;
+        }
         return fixed_limit ? EmulatorSettings.GetFrameLimit()
                            : u32(Ps4RtGraphics::PresentLimit(s.fps_limit, s.applied_engine_fps));
     };

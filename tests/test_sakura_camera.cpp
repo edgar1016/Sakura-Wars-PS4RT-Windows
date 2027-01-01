@@ -66,6 +66,12 @@ int main() {
         assert(std::abs(view[1] * c.projection[1] / view[2] - out[1] / out[3]) < 1e-4);
         assert(std::abs(c.projection[2] + c.projection[3] / view[2] - out[2] / out[3]) < 1e-5);
     }
+    // A cutscene camera as logged from the game: near 0.0001, far 400.
+    auto event = d;
+    event[16 + 0] = 1.103f, event[16 + 5] = 3.922f, event[16 + 10] = 2.5e-7f, event[16 + 14] = 0.0001f;
+    assert(ReadView(event, c) && std::abs(-c.projection[3] / c.projection[2] - 400) < 1);
+    assert(Vulkan::SakuraScene::IsPostEdge(0x7c880249) && Vulkan::SakuraScene::IsPostEdge(0xc70eb6c0) &&
+           !Vulkan::SakuraScene::IsPostEdge(0xcd01b4b8));
     // Rejections: wrong size, off-center projection, orthographic, non-rotation view.
     const char* why = nullptr;
     assert(!ReadView(std::span(d).first(100), c, &why) && why);

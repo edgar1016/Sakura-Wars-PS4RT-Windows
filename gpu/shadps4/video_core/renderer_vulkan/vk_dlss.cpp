@@ -17,7 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// ps4rt_dlss_bridge is not published with this tree. DLSS stays off; FSR still works.
+#include "dlss_bridge/ps4rt_dlss_bridge.h"
 #endif
 
 namespace Vulkan {
@@ -27,7 +27,8 @@ int Dlss::QualityForScale(float scale) {
     return scale >= 2.9f ? 4 : scale >= 1.95f ? 3 : scale >= 1.65f ? 2 : scale > 1.01f ? 1 : 0;
 }
 
-#if 0 // DLSS bridge sources are not in the public tree
+#ifdef _WIN32
+namespace {
 constexpr wchar_t BridgeName[] = L"ps4rt_dlss.dll";
 constexpr wchar_t NgxName[] = L"nvngx_dlss.dll";
 
@@ -67,11 +68,21 @@ bool CollectExtensions(const VkExtensionProperties* required, u32 count,
 }
 } // namespace
 
+namespace {
+Ps4RtDlssImage BridgeImage(const Dlss::Resource& r) {
+    const vk::ImageSubresourceRange range{r.aspect, 0, 1, 0, 1};
+    return {r.image,  r.view,  static_cast<VkImageSubresourceRange>(range),
+            static_cast<VkFormat>(r.format), r.width, r.height};
+}
+} // namespace
+
 struct Dlss::Impl {
     HMODULE module{};
     const Ps4RtDlssApi* api{};
-    std::vector<std::string> instance_extensions, device_extensions;
+    std::vector<std::string> instance_extensions, device_extensions, frame_gen_extensions;
     std::optional<FeatureDesc> feature;
+    std::optional<FrameGenDesc> frame_gen;
+    bool frame_gen_ready{}, frame_gen_available{};
     std::string problem;
     bool eligible{true}, instance_ready{}, device_ready{}, initialized{}, available{};
 
@@ -93,14 +104,8 @@ Dlss* Dlss::Get() {
             !std::filesystem::is_regular_file(directory / NgxName)) {
             return nullptr;
         }
-        auto* created = new Dlss;
-        // The process may end through quick_exit/_exit paths: release NGX first when it can.
-        std::atexit([] {
-            if (Dlss* live = Get()) {
-                live->Shutdown();
-            }
-        });
-        return created;
+        // Never destroyed: ~Instance shuts NGX down while the device still exists.
+        return new Dlss;
     }();
     return dlss;
 }
@@ -122,6 +127,7 @@ Dlss::Dlss() : impl{std::make_unique<Impl>()} {
         data = std::filesystem::path{user} / "dlss";
     }
     std::error_code error;
+    data = std::filesystem::absolute(data, error); // NGX rejects relative paths
     std::filesystem::create_directories(data, error);
     if (!impl->api->Configure(directory.c_str(), data.c_str(), BridgeLog)) {
         impl->Disable("bridge configuration failed");
@@ -169,6 +175,10 @@ void Dlss::AppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice phys
         return impl->Disable("required Vulkan device extensions are missing");
     }
     impl->device_ready = true;
+    if (impl->api->FrameGenExtensions(instance, physical, &count, &required)) {
+        impl->frame_gen_ready =
+            CollectExtensions(required, count, extensions, impl->frame_gen_extensions, enabled);
+    }
 }
 
 void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device) {
@@ -182,7 +192,9 @@ void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::De
         return impl->Disable("NVIDIA NGX initialization failed (update the GPU driver)");
     }
     impl->available = true;
-    std::printf("DLSS: ready\n");
+    impl->frame_gen_available = impl->frame_gen_ready && impl->api->FrameGenAvailable();
+    std::printf("DLSS: ready, frame generation %s\n",
+                impl->frame_gen_available ? "available" : "unavailable");
 }
 
 bool Dlss::Available() const {
@@ -203,8 +215,8 @@ bool Dlss::CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc) {
     }
     impl->feature.reset();
     const Ps4RtDlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
-                                desc.output_height, desc.quality,      0,
-                                0,                  desc.hdr ? 1 : 0};
+                                desc.output_height, desc.quality,      desc.depth_inverted ? 1 : 0,
+                                desc.hdr ? 1 : 0};
     if (!impl->api->CreateFeature(command, &feature)) {
         return false;
     }
@@ -216,18 +228,10 @@ bool Dlss::Evaluate(vk::CommandBuffer command, const Frame& frame) {
     if (!impl->available || !impl->feature) {
         return false;
     }
-    const auto image = [](const Resource& r) {
-        const vk::ImageSubresourceRange range{r.aspect, 0, 1, 0, 1};
-        return Ps4RtDlssImage{r.image,
-                           r.view,
-                           static_cast<VkImageSubresourceRange>(range),
-                           static_cast<VkFormat>(r.format),
-                           r.width,
-                           r.height};
-    };
+    const auto& image = BridgeImage;
     const Ps4RtDlssEvaluate parameters{image(frame.color),  image(frame.depth), image(frame.motion),
                                     image(frame.output), frame.jitter_x,     frame.jitter_y,
-                                    frame.reset ? 1 : 0, frame.frame_ms,     frame.sharpness};
+                                    frame.reset ? 1 : 0, frame.frame_ms};
     return impl->api->Evaluate(command, &parameters) != 0;
 }
 
@@ -238,9 +242,68 @@ void Dlss::ReleaseFeature() {
     }
 }
 
+bool Dlss::FrameGenAvailable() const {
+    return impl->available && impl->frame_gen_available;
+}
+
+bool Dlss::HasFrameGen(const FrameGenDesc& desc) const {
+    return impl->frame_gen && *impl->frame_gen == desc;
+}
+
+bool Dlss::CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc) {
+    impl->frame_gen.reset();
+    const Ps4RtDlssFrameGenFeature feature{desc.width, desc.height,
+                                           static_cast<VkFormat>(desc.format)};
+    if (!FrameGenAvailable() || !impl->api->CreateFrameGen(command, &feature)) {
+        return false;
+    }
+    impl->frame_gen = desc;
+    return true;
+}
+
+bool Dlss::EvaluateFrameGen(vk::CommandBuffer command, const FrameGenInput& input) {
+    if (!impl->frame_gen) {
+        return false;
+    }
+    Ps4RtDlssFrameGenEvaluate e{};
+    e.picture = BridgeImage(input.picture);
+    e.depth = BridgeImage(input.depth);
+    e.motion = BridgeImage(input.motion);
+    e.output = BridgeImage(input.output);
+    const auto put = [](float* to, const FrameGenCamera::Matrix& m) { std::ranges::copy(m, to); };
+    const auto& now = input.now;
+    put(e.view_to_clip, FrameGenCamera::ViewToClip(now.proj));
+    put(e.clip_to_view, FrameGenCamera::ClipToView(now.proj));
+    put(e.clip_to_previous, FrameGenCamera::ClipToClip(now, input.before));
+    put(e.previous_to_clip, FrameGenCamera::ClipToClip(input.before, now));
+    for (int i = 0; i < 3; ++i) {
+        e.position[i] = now.inverse_view[i * 4 + 3];
+        e.right[i] = now.view[i];
+        e.up[i] = now.view[4 + i];
+        e.forward[i] = now.view[8 + i];
+    }
+    e.near_plane = input.near_plane;
+    e.far_plane = input.far_plane;
+    e.vertical_fov = input.vertical_fov;
+    e.aspect = float(input.picture.width) / float(input.picture.height);
+    e.jitter_x = input.jitter_x;
+    e.jitter_y = input.jitter_y;
+    e.depth_inverted = input.depth_inverted;
+    e.reset = input.reset;
+    return impl->api->EvaluateFrameGen(command, &e) != 0;
+}
+
+void Dlss::ReleaseFrameGen() {
+    if (impl->frame_gen) {
+        impl->api->ReleaseFrameGen();
+    }
+    impl->frame_gen.reset();
+}
+
 void Dlss::Shutdown() {
     impl->available = false;
     impl->feature.reset();
+    impl->frame_gen.reset();
     if (impl->api && impl->initialized) {
         impl->api->Shutdown();
         impl->initialized = false;
@@ -275,6 +338,19 @@ bool Dlss::Evaluate(vk::CommandBuffer, const Frame&) {
     return false;
 }
 void Dlss::ReleaseFeature() {}
+bool Dlss::FrameGenAvailable() const {
+    return false;
+}
+bool Dlss::HasFrameGen(const FrameGenDesc&) const {
+    return false;
+}
+bool Dlss::CreateFrameGen(vk::CommandBuffer, const FrameGenDesc&) {
+    return false;
+}
+bool Dlss::EvaluateFrameGen(vk::CommandBuffer, const FrameGenInput&) {
+    return false;
+}
+void Dlss::ReleaseFrameGen() {}
 
 #endif
 

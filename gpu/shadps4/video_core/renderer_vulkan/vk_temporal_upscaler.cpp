@@ -86,6 +86,7 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         problem = !dlss ? "ps4rt_dlss.dll and nvngx_dlss.dll are not installed"
                         : dlss->Problem();
         Ps4RtSettings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
+        Ps4RtSettings::Get().frame_gen_supported = dlss && dlss->FrameGenAvailable();
     }
     // Available unless PS4RT_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("PS4RT_UPSCALER");
@@ -195,6 +196,27 @@ void TemporalUpscaler::BeforeDisplay() {
             camera_motion.HasCurrentCamera()) {
             RunScaled();
         }
+        static const bool scene_log = std::getenv("PS4RT_SCENE_LOG") != nullptr;
+        if (scene_log) {
+            const u32 state = u32(dispatched_last_frame) | u32(Active()) << 1 | u32(bool(scene_color)) << 2 |
+                              u32(sakura_post) << 3 | u32(bool(ldr_target)) << 4 |
+                              u32(camera_motion.Ready()) << 5 | u32(camera_motion.HasCurrentCamera()) << 6 |
+                              u32(bool(camera_motion.Depth())) << 7 | u32(failed) << 8 | u32(done_this_frame) << 9;
+            static u32 last_state = ~0u, changes = 0;
+            if (state != last_state && changes < 400) {
+                ++changes;
+                std::printf("Scene: upscaled %u | active %u scene %u post %u frame %u | camera both %u now %u depth %u | "
+                            "failed %u done %u\n", state & 1, state >> 1 & 1, state >> 2 & 1, state >> 3 & 1,
+                            state >> 4 & 1, state >> 5 & 1, state >> 6 & 1, state >> 7 & 1, state >> 8 & 1, state >> 9 & 1);
+            }
+            last_state = state;
+            missed_frames = dispatched_last_frame ? 0 : missed_frames + 1;
+            log_passes = missed_frames && missed_frames % 200 == 60 && pass_logs < 6;
+            if (log_passes) {
+                ++pass_logs;
+                std::printf("Scene: passes of a frame without upscaling\n");
+            }
+        }
         if (Active() && !ui_phase && !dispatched_last_frame)
             Ps4RtSettings::Get().temporal_problem =
                 fsr1_idle ? "FSR 1 only upscales and sharpens: at Native output with Sharpening at "
@@ -261,6 +283,11 @@ bool TemporalUpscaler::OnFrameStart() {
         scheduler.Finish();
         fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
         if (Ps4RtSettings::IsFsr4(upscaler)) Ps4RtSettings::Get().fsr4_problem = nullptr;
+        // Idle after Finish: free DLSS's memory when leaving it, and let the user retry it.
+        if (upscaler != Ps4RtSettings::UpscalerDlss) {
+            if (Dlss* dlss = Dlss::Get()) dlss->ReleaseFeature();
+        }
+        dlss_failed = false;
     }
     if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
@@ -546,7 +573,8 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
         return true;
     }
     if (use_fsr4) {
-        std::printf("Upscaler: FSR 4 inputs %ux%u -> %ux%u\n", w, h, ow, oh);
+        std::printf("Upscaler: %s inputs %ux%u -> %ux%u\n", UseDlss() ? "DLSS" : "FSR 4", w, h, ow,
+                    oh);
         return true;
     }
     if (use_fsr1) {
@@ -780,7 +808,9 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
 void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,
                                     u32 h) {
     const auto& settings = Ps4RtSettings::Get();
-    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - 1.0f;
+    // DLSS has no sharpening of its own (NVIDIA removed it): this pass does all of it.
+    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) -
+                        (settings.upscaler == Ps4RtSettings::UpscalerDlss ? 0.0f : 1.0f);
     if (!settings.sharpen || extra <= 0.0f) {
         return;
     }
@@ -1870,7 +1900,7 @@ void TemporalUpscaler::RunScaled() {
                     vk::PipelineStageFlagBits2::eColorAttachmentOutput, color_access);
             reset = false;
             dispatched_last_frame = true;
-            
+            if (UseDlss() && Ps4RtSettings::Get().frame_gen_limit) KeepFrameGenScene(w, h, frame_ms);
         }
         done_this_frame = true;
         if (ok4) {
@@ -2471,11 +2501,63 @@ bool TemporalUpscaler::UseDlss() const {
            !dlss_failed;
 }
 
+void TemporalUpscaler::KeepFrameGenScene(u32 w, u32 h, float frame_ms) {
+    const auto& info = texture_cache.GetImage(camera_motion.Depth()).info;
+    if (info.size.width != w || info.size.height != h) {
+        static bool reported = false;
+        if (!std::exchange(reported, true))
+            std::printf("Frame generation: off, the scene does not fill its depth target\n");
+        return;
+    }
+    const vk::Format format = info.pixel_format;
+    auto& kept = frame_gen_scene.depth;
+    if (!frame_gen_depth_view || kept.width != w || kept.height != h || kept.format != format) {
+        if (frame_gen_depth_view) scheduler.WaitSubmitted();
+        frame_gen_depth_view.reset();
+        frame_gen_depth = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
+        frame_gen_depth.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {w, h, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment |
+                     vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        frame_gen_depth_view = Check(instance.GetDevice().createImageViewUnique({
+            .image = vk::Image(frame_gen_depth),
+            .viewType = vk::ImageViewType::e2D,
+            .format = format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        }));
+    }
+    PrepareDepth(camera_motion.Depth(), vk::Image(frame_gen_depth), format, w, h, true);
+    const float sign = Ps4RtToggle::Disabled(1u << 26) ? -1.0f : 1.0f; // as RecordDlss
+    frame_gen_scene = {
+        .depth = {vk::Image(frame_gen_depth), *frame_gen_depth_view, format,
+                  vk::ImageAspectFlagBits::eDepth, w, h},
+        .motion = {vk::Image(motion_image), *motion_view, vk::Format::eR16G16Sfloat,
+                   vk::ImageAspectFlagBits::eColor, w, h},
+        .cameras = camera_motion.Cameras(),
+        .near_plane = camera_motion.Near(),
+        .far_plane = camera_motion.Far(),
+        .vertical_fov = camera_motion.VerticalFov(),
+        .frame_ms = frame_ms,
+        .jitter = {sign * jitter[0], sign * jitter[1]},
+        .depth_inverted = camera_motion.DepthInverted(),
+    };
+    frame_gen_fresh = true;
+}
+
 bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource& color,
                                   const Dlss::Resource& depth, u32 w, u32 h, u32 ow, u32 oh,
                                   float frame_ms, bool hdr) {
     Dlss* dlss = Dlss::Get();
-    const Dlss::FeatureDesc desc{w, h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)), hdr};
+    const Dlss::FeatureDesc desc{w,   h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)),
+                                 camera_motion.DepthInverted(), hdr};
     bool ok = true;
     if (!dlss->HasFeature(desc)) {
         // The previous feature may still be in use by submitted work; `cmdbuf` stays open.
@@ -2485,9 +2567,31 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
         reset = true;
     }
     if (ok) {
+        // NGX samples its inputs in ShaderReadOnlyOptimal; the renderer tracks them in General.
+        const auto inputs = [&](vk::ImageLayout from, vk::ImageLayout to) {
+            const auto barrier = [&](vk::Image image, vk::ImageAspectFlags aspect) {
+                return vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask =
+                        vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                    .oldLayout = from,
+                    .newLayout = to,
+                    .image = image,
+                    .subresourceRange = {aspect, 0, 1, 0, 1},
+                };
+            };
+            const std::array barriers{barrier(color.image, color.aspect),
+                                      barrier(depth.image, depth.aspect),
+                                      barrier(vk::Image(motion_image),
+                                              vk::ImageAspectFlagBits::eColor)};
+            cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(barriers.size()),
+                                     .pImageMemoryBarriers = barriers.data()});
+        };
+        inputs(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal);
         // The jitter and motion vectors FSR 3 gets: render pixels, current to previous.
         const float sign = Ps4RtToggle::Disabled(1u << 26) ? -1.0f : 1.0f;
-        const auto& settings = Ps4RtSettings::Get();
         ok = dlss->Evaluate(cmdbuf, {
             .color = color,
             .depth = depth,
@@ -2499,12 +2603,13 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
             .jitter_y = sign * jitter[1],
             .reset = reset,
             .frame_ms = frame_ms,
-            .sharpness = settings.sharpen ? std::min(settings.sharpness.load(), 1.0f) : 0.0f,
         });
+        inputs(vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral);
     }
     if (!ok) {
         std::printf("Upscaler: DLSS failed; falling back to FSR 3.1\n");
-        Ps4RtSettings::Get().upscaler = Ps4RtSettings::UpscalerFsr3;
+        Ps4RtSettings::Get().dlss_problem = "DLSS failed while running; FSR 3.1 took over.";
+        Ps4RtSettings::SetSceneUpscaler(Ps4RtSettings::UpscalerFsr3, false);
         dlss_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }

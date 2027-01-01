@@ -20,12 +20,33 @@ inline constexpr std::uintptr_t LoopCode = 0xe02850;
 bool CodeMatches(std::span<const std::uint8_t> code);
 /// Last rate written into the settings object; 30 is the game's own (nothing written).
 struct State {
-    int applied = 30;
+    int applied = 30;      ///< rounded; above 30 whenever something is written
+    float written = 30.0f; ///< the exact value
 };
-/// Applies `fps` (30 or 60) to the settings object. 60 is written every call (the game's
-/// scene setups write 30 back); 30 restores the game's values once and then leaves them to the
-/// game. False when the object does not hold the expected values.
-bool Apply(std::uint8_t* settings, int fps, State& state);
+/// Applies `fps` to the settings object: 60, or any rate above 30 in the variable modes. It is
+/// written every call (the game's scene setups write 30 back); 30 restores the game's values once
+/// and then leaves them to the game. False when the object does not hold the expected values.
+bool Apply(std::uint8_t* settings, float fps, State& state);
+
+/// The variable modes' step for the next frame, in seconds: the smoothed real time between
+/// frames, so the game keeps its speed at any frame rate from 30 to `cap`. Below 30 it slows down
+/// as the original does.
+///
+/// Cutscenes count time in 1/30 s frames, and their keys, clip changes and shot cuts only happen
+/// on whole ones. While one plays (`event_frame` >= 0, its time) the step divides what is left of
+/// the current 1/30 s frame, so a whole frame is always reached; the whole game uses that same
+/// step, so the event does not drift from the animations. The difference from real time is carried
+/// over to the next frames.
+class Pacer {
+public:
+    float Next(float elapsed, int cap, float event_frame);
+
+private:
+    float period = 0.0f; ///< smoothed real frame time; 0 before the first frame
+    float pace = 0.0f;   ///< the last step before it was fitted to a cutscene frame
+    float step = 0.0f;   ///< returned last
+    float debt = 0.0f;   ///< real time not yet given to the game
+};
 
 /// The mech dash's speed clamp (dash velocity function, 0x9d9978..0x9d9b0e) computes its
 /// bounds as step x 1000 and step x 900, values meant per 1/30 s: at 60 fps the dash runs at
@@ -62,6 +83,17 @@ inline constexpr std::uintptr_t MotionCaveSize = 0x20;
 /// instead while the time is less than a 1/30 s frame past it.
 inline constexpr std::uintptr_t NodeCave = 0x1422e20;
 inline constexpr std::uintptr_t NodeCaveSize = 0x70;
+/// Routines that follow the live step, for any rate: the air attack boost x 30 x step (+0x10), and
+/// the cutscene clock (+0x40). The clock (0x1cde86) adds step x 30 to the event time; the routine
+/// stops it at the next whole frame instead of passing it, makes near-whole times exact (Pacer
+/// aims at them; rounding alone would miss), and reports the time to the host (EventClock).
+inline constexpr std::uintptr_t TimeCave = 0x1422a00;
+inline constexpr std::uintptr_t TimeCaveSize = 0x94; ///< ends before Ps4RtEffects::Sakura::Cave
+struct EventClock {
+    float frame;
+    std::uint32_t seen; ///< set by the routine, cleared by the host every frame
+};
+EventClock& Clock();
 enum class DashFix { Original, Fixed, Unknown };
 /// Current state of the clamp, lift, ground dash, jump, fall, side-step, cut-in, event track, motion key, clip end, upper-body layer, event motion and air attack sites and the routines in `image`.
 DashFix DashFixState(const std::uint8_t* image);
@@ -72,7 +104,7 @@ bool SetDashFix(std::uint8_t* image, bool on);
 } // namespace Sakura
 
 /// Per flip, on the game's thread: detects the game's hook once (sets the menu's maximum)
-/// and applies the selected rate, with the dash, fall, side-step, cut-in, event track and air attack fix above 30.
+/// and applies the selected rate (30 and 60 are fixed; 90, 120 and 240 are the variable modes' caps), with the dash, fall, side-step, cut-in, event track and air attack fix above 30.
 void OnFlip(std::uintptr_t image_base, std::uintptr_t image_size);
 
 } // namespace Ps4RtFramerate

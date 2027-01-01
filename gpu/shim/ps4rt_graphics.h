@@ -75,7 +75,7 @@ inline int ParseAnisotropy(int value) {
 
 /// The game's own frame rate (its simulation step and flip interval), set through a per-game
 /// hook (ps4rt_framerate.h); the menu lists the rates up to the hook's maximum. Live.
-inline constexpr std::array<int, 4> Framerates = {30, 60, 90, 120};
+inline constexpr std::array<int, 5> Framerates = {30, 60, 90, 120, 240};
 inline int ParseFramerate(int value) {
     return IndexOf(Framerates, value, -1) >= 0 ? value : 30;
 }
@@ -104,6 +104,16 @@ inline bool FsrPassRuns(bool fsr1, bool rcas, int in_w, int in_h, int out_w, int
 /// What the present limit really allows: the engine ceiling caps it.
 inline int EffectiveFps(int limit, int engine_fps) {
     return limit == 0 || limit > engine_fps ? engine_fps : limit;
+}
+
+/// DLSS Frame Generation shows two frames for each of the game's, so the game gets half of what
+/// the display can show (just below its refresh rate, which keeps VRR engaged). `cap`: the
+/// variable modes' limit, 0 in the fixed modes, where the game runs at `rate`. Returns the game's
+/// highest frame rate, or 0 when the display is too slow for it.
+inline int FrameGenLimit(int hz, int cap, int rate) {
+    if (!cap) return hz >= 2 * rate ? rate : 0;
+    const int half = (hz - hz * hz / 3600) / 2;
+    return half >= 45 ? std::min(cap, half) : 0;
 }
 
 /// The present thread's frame limit: never above the engine rate the patches applied, since the

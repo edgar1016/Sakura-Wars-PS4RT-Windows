@@ -13,6 +13,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/renderer_vulkan/scene_camera_history.h"
+#include "video_core/renderer_vulkan/frame_gen_camera.h"
 
 namespace VideoCore {
 class TextureCache;
@@ -59,6 +60,11 @@ public:
     /// allocated larger, e.g. 1916x1080 for a 1916x1078 scene), or zero before the first camera.
     [[nodiscard]] std::array<u32, 2> RenderSize() const noexcept {
         return render_size;
+    }
+    /// The previous and the current camera, for Frame Generation.
+    [[nodiscard]] std::array<FrameGenCamera::Camera, 2> Cameras() const noexcept {
+        return {{{previous.view, previous.inv_view, previous.proj},
+                 {current.view, current.inv_view, current.proj}}};
     }
     /// Vertical field of view and near/far planes of the current camera.
     [[nodiscard]] float VerticalFov() const noexcept;

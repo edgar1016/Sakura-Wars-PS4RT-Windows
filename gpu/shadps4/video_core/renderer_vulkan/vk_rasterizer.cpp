@@ -1160,12 +1160,32 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     PrepareRenderState(pipeline);
     ;
+    if (upscaler->log_passes) {
+        // PS4RT_SCENE_LOG: one line per run of draws with the same shaders and targets.
+        static std::array<u64, 4> last{};
+        const auto* fs_stage = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const std::array<u64, 4> pass{pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+                                      fs_stage ? fs_stage->pgm_hash : 0, u64(cb_descs[0].first.index),
+                                      u64(db_desc.first.index)};
+        if (std::exchange(last, pass) != pass) {
+            const auto text = [&](VideoCore::ImageId id) {
+                if (!id) return std::string("-");
+                const auto& info = texture_cache.GetImage(id).info;
+                return std::to_string(info.size.width) + "x" + std::to_string(info.size.height) + " " +
+                       vk::to_string(info.pixel_format) + " #" + std::to_string(id.index);
+            };
+            std::printf("  vs %llx fs %llx mrt %x color %s depth %s viewport %.0fx%.0f indices %u display %u\n",
+                        (unsigned long long)pass[0], (unsigned long long)pass[1], pipeline->GetGraphicsKey().mrt_mask,
+                        text(cb_descs[0].first).c_str(), text(db_desc.first).c_str(), regs.viewports[0].xscale * 2,
+                        regs.viewports[0].yscale * 2, regs.num_indices, u32(writes_display));
+        }
+    }
     if (upscaler->Enabled() && Ps4RtSettings::Get().native_scene &&
         std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
         // CUSA16429: PostEdge composes the HDR scene with the scene depth; FSR runs before
         // tonemap reads it, ahead of this draw's resource binding.
         const u64 fs = pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash;
-        if (fs == SakuraScene::PostEdgeFs && cb_descs[0].first && db_desc.first) {
+        if (SakuraScene::IsPostEdge(fs) && cb_descs[0].first && db_desc.first) {
             camera_motion->OnSakuraSceneDepth(db_desc.first);
             upscaler->OnSceneColor(cb_descs[0].first);
         } else {
@@ -1195,7 +1215,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // upscaler's inputs (PostEdge's scene colour, depth and camera, taken above); its composite
     // is left out, the picture Lowest gives without one (ps4rt_effects.h).
     if (Ps4RtEffects::OutlinePassHidden() && pipeline->GetStages()[u32(Shader::SwStage::Fragment)] &&
-        pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash == SakuraScene::PostEdgeFs) {
+        SakuraScene::IsPostEdge(pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash)) {
         return;
     }
     PrepareMovieBox(pipeline);
@@ -2280,7 +2300,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
     const auto ApplyOutlines = [&](u32 buffer_index, std::span<const u8> bytes, u64 adjust) {
         const int outlines = Ps4RtSettings::Get().outlines;
         if (outlines == 0 || stage.sw_stage != Shader::SwStage::Fragment ||
-            stage.pgm_hash != SakuraScene::PostEdgeFs ||
+            !SakuraScene::IsPostEdge(stage.pgm_hash) ||
             buffer_index != SakuraScene::EdgeBuffer || stage.buffers[buffer_index].is_written)
             return;
         std::array<u8, SakuraScene::EdgeBytes> copy{};
@@ -2317,12 +2337,29 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         buffer_infos.back() =
             vk::DescriptorBufferInfo{stream.Handle(), offset, adjust + bytes.size()};
     };
+    // A pass with PostEdge's two buffers that sakura_scene.h does not know: without its camera the
+    // upscaler stays off for the whole scene. Bounded report.
+    const auto ReportEdgeVariant = [&](u32 buffer_index, u64 size) {
+        static std::array<u64, 8> seen{};
+        static u32 count = 0;
+        static bool edge_size = false;
+        if (count == seen.size() || stage.sw_stage != Shader::SwStage::Fragment || !db_desc.first ||
+            !Ps4RtSettings::Get().native_scene || SakuraScene::IsPostEdge(stage.pgm_hash))
+            return;
+        if (buffer_index == SakuraScene::EdgeBuffer) edge_size = size == SakuraScene::EdgeBytes;
+        if (buffer_index != SakuraScene::ViewBuffer || !edge_size || size != SakuraScene::ViewBytes ||
+            std::ranges::find(seen, stage.pgm_hash) != seen.end())
+            return;
+        seen[count++] = stage.pgm_hash;
+        std::printf("PS4RT: pass %llx has the outline pass's buffers\n", (unsigned long long)stage.pgm_hash);
+    };
     for (u32 buffer_index = 0; buffer_index < stage.buffers.size(); ++buffer_index) {
         const auto& desc = stage.buffers[buffer_index];
         const RingBinding* ring = num_ring_stages ? FindRingBinding(stage, buffer_index) : nullptr;
         if (ring) {
             // Copied by the GPU command thread into the constant ring (read-only).
             if (!desc.IsSpecial()) {
+                ReportEdgeVariant(buffer_index, ring->size);
                 if (stage.sw_stage == Shader::SwStage::Vertex && db_desc.first)
                     ;
                 if (gbuffer_draw && Ps4RtSettings::Get().native_scene && stage.sw_stage==Shader::SwStage::Vertex)
@@ -2330,7 +2367,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         reinterpret_cast<const float*>(constant_ring->Data(ring->offset)),ring->size);
                 if (camera_motion->Enabled() && Ps4RtSettings::Get().native_scene &&
                     stage.sw_stage == Shader::SwStage::Fragment &&
-                    stage.pgm_hash == SakuraScene::PostEdgeFs && buffer_index == SakuraScene::ViewBuffer)
+                    SakuraScene::IsPostEdge(stage.pgm_hash) && buffer_index == SakuraScene::ViewBuffer)
                     camera_motion->OnSakuraView(
                         reinterpret_cast<const float*>(constant_ring->Data(ring->offset)), ring->size);
                 if (ring->size == 864 && gbuffer_draw &&
@@ -2393,13 +2430,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         } else {
             const auto vsharp =
                 prepared ? prepared->buffer_sharps[buffer_index] : desc.GetSharp(stage);
+            ReportEdgeVariant(buffer_index, vsharp.GetSize());
             if (gbuffer_draw && Ps4RtSettings::Get().native_scene && stage.sw_stage==Shader::SwStage::Vertex &&
                 vsharp.base_address && memory->IsValidGpuMapping(vsharp.base_address,0) &&
                 memory->ClampRangeSize(vsharp.base_address,vsharp.GetSize()) == vsharp.GetSize())
                 camera_motion->OnPs4RtConstants(reinterpret_cast<const float*>(vsharp.base_address),vsharp.GetSize());
             if (camera_motion->Enabled() && Ps4RtSettings::Get().native_scene &&
                 stage.sw_stage == Shader::SwStage::Fragment &&
-                stage.pgm_hash == SakuraScene::PostEdgeFs && buffer_index == SakuraScene::ViewBuffer &&
+                SakuraScene::IsPostEdge(stage.pgm_hash) && buffer_index == SakuraScene::ViewBuffer &&
                 vsharp.base_address && memory->IsValidGpuMapping(vsharp.base_address, 0) &&
                 memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()) == vsharp.GetSize())
                 camera_motion->OnSakuraView(reinterpret_cast<const float*>(vsharp.base_address),

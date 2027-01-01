@@ -677,7 +677,8 @@ private:
 class Scheduler {
 public:
     /// `threaded_recording`: Vulkan commands passed to Record() are recorded by a worker thread.
-    explicit Scheduler(const Instance& instance, bool threaded_recording = false);
+    explicit Scheduler(const Instance& instance, bool threaded_recording = false,
+                       vk::Queue queue = {}); ///< the graphics queue by default
     ~Scheduler();
 
     /// Sends the current execution context to the GPU
@@ -912,6 +913,7 @@ private:
     void PriorityPendingOpsThread(std::stop_token stoken);
 
 private:
+    vk::Queue queue;
     const Instance& instance;
     Semaphore work_semaphore;
     CommandPool command_pool;

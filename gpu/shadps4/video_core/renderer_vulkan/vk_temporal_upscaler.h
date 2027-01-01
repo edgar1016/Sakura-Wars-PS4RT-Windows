@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 
@@ -75,6 +76,9 @@ public:
 
     /// Start of a frame in the command stream (display pass).
     bool OnFrameStart();
+    /// PS4RT_SCENE_LOG: this frame's passes are printed, after 60 frames that had a scene the
+    /// upscaler did not run on.
+    bool log_passes = false;
     /// Complete native-scene rendering before the final display copy.
     void BeforeDisplay();
     bool RasterScaling() const;
@@ -141,6 +145,20 @@ public:
     };
     bool DisplayOverride(VAddr address, Display& display);
 
+    /// What DLSS Frame Generation needs of the scene upscaled since the last call; false without
+    /// one (menus, loading, 2D). Images in General, valid until the next upscale.
+    struct FrameGenScene {
+        Dlss::Resource depth, motion;
+        std::array<FrameGenCamera::Camera, 2> cameras; ///< previous, current
+        float near_plane, far_plane, vertical_fov, frame_ms;
+        std::array<float, 2> jitter;
+        bool depth_inverted;
+    };
+    bool TakeFrameGenScene(FrameGenScene& scene) {
+        scene = frame_gen_scene;
+        return std::exchange(frame_gen_fresh, false);
+    }
+
     /// CUSA16429 profile seen this session; FSR dispatched on the previous frame.
     bool sakura_scene = false, resolved_last_frame = false;
     /// CUSA16429: between this frame's tonemap and its display pass.
@@ -171,6 +189,8 @@ private:
 
     void Run();
     void RunScaled();
+    /// Keeps the scene for TakeFrameGenScene: later passes draw over its depth.
+    void KeepFrameGenScene(u32 w, u32 h, float frame_ms);
     void AnnounceSceneDispatch(u32 w, u32 h, u32 ow, u32 oh, int provider);
     void RunUiOnly(VideoCore::ImageId color, VideoCore::ImageId depth);
     void EnsureUiResources(u32 width, u32 height, vk::Format color, vk::Format depth);
@@ -328,6 +348,11 @@ private:
     bool fsr4_failed = false;
     bool fsr1_idle = false; ///< FSR 1 selected with nothing to do (Native output, no sharpening)
     bool dlss_failed = false;
+    u32 missed_frames = 0, pass_logs = 0; ///< PS4RT_SCENE_LOG
+    FrameGenScene frame_gen_scene{};
+    bool frame_gen_fresh = false;
+    VideoCore::UniqueImage frame_gen_depth;
+    vk::UniqueImageView frame_gen_depth_view;
     VideoCore::UniqueImage motion_image;
     VideoCore::UniqueImage output_image;
     vk::UniqueImageView motion_view;

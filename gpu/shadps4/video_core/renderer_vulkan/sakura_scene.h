@@ -10,7 +10,12 @@
 #include <span>
 
 namespace Vulkan::SakuraScene {
-constexpr unsigned long long PostEdgeFs = 0x7c880249; ///< Scene composite (FxEdgeParameter).
+/// Scene composite (FxEdgeParameter): the one used while walking around, and the one of many
+/// cutscenes, which fades the outlines by distance instead of by a texture. Same buffers.
+constexpr unsigned long long PostEdgeFs = 0x7c880249, PostEdgeFadeFs = 0xc70eb6c0;
+constexpr bool IsPostEdge(unsigned long long fs) {
+    return fs == PostEdgeFs || fs == PostEdgeFadeFs;
+}
 constexpr unsigned long long TonemapFs = 0x23aaa124;  ///< Tonemap seen in the first area (varies).
 constexpr unsigned ViewBuffer = 1, ViewBytes = 3792;   ///< PostEdge fragment buffer slot/size.
 /// 2D quads (dialogue box, subtitles) drawn into the finished frame before the display pass.
@@ -59,7 +64,8 @@ inline bool ReadView(std::span<const float> data, Camera& result, const char** w
     // Finite reversed depth (near 1, far 0), as the measured scene uses.
     if (!(zs < 0 && zo > 0)) return fail("not finite reversed depth");
     const double near_plane = zo / (1 - zs), far_plane = -zo / zs;
-    if (!(near_plane > 0.001 && far_plane > near_plane && far_plane < 1e8)) return fail("planes");
+    // Cutscenes use a near plane of 0.0001 (far 400); refusing it left them without upscaling.
+    if (!(near_plane > 0.00001 && far_plane > near_plane && far_plane < 1e8)) return fail("planes");
     Camera camera;
     for (unsigned c = 0; c < 4; ++c) {
         camera.view[c] = float(v(c, 0));

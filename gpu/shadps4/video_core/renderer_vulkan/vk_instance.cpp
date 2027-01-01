@@ -201,6 +201,9 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
 }
 
 Instance::~Instance() {
+    if (Dlss* dlss = Dlss::Get()) {
+        dlss->Shutdown();
+    }
     ImGui::Core::Shutdown(GetDevice());
     vmaDestroyAllocator(allocator);
 }
@@ -505,14 +508,20 @@ bool Instance::CreateDevice() {
         sparse_queue_family_index = static_cast<u32>(sparse_family - family_properties.begin());
     }
 
-    static constexpr std::array queue_priorities = {1.0f};
+    // ps4rt: pictures are shown through a second queue when there is one. In the game's queue they
+    // waited for the next frame's rendering (RTX 5080, 14 ms of work: 10 ms against 0.2 ms).
+    static constexpr std::array queue_priorities = {1.0f, 1.0f};
+    const char* present_setting = std::getenv("PS4RT_PRESENT_QUEUE");
+    const bool own_present_queue = family_properties[queue_family_index].queueCount > 1 &&
+                                   !(present_setting && present_setting[0] == '0');
     const vk::DeviceQueueCreateInfo queue_info = {
         .queueFamilyIndex = queue_family_index,
-        .queueCount = static_cast<u32>(queue_priorities.size()),
+        .queueCount = own_present_queue ? 2u : 1u,
         .pQueuePriorities = queue_priorities.data(),
     };
     std::array queue_infos = {queue_info, queue_info};
     queue_infos[1].queueFamilyIndex = sparse_queue_family_index;
+    queue_infos[1].queueCount = 1;
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
     vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
@@ -778,7 +787,8 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     sparse_queue = device->getQueue(sparse_queue_family_index, 0);
-    present_queue = device->getQueue(queue_family_index, 0);
+    present_queue = device->getQueue(queue_family_index, own_present_queue ? 1 : 0);
+    std::printf("GPU: pictures are shown through %s queue\n", own_present_queue ? "their own" : "the game's");
 
     if (calibrated_timestamps) {
         const auto [time_domains_result, time_domains] =

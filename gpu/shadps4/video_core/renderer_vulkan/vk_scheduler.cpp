@@ -27,8 +27,8 @@ namespace Vulkan {
 
 std::mutex Scheduler::submit_mutex;
 
-Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
-    : instance{instance}, work_semaphore{instance}, command_pool{instance, &work_semaphore} {
+Scheduler::Scheduler(const Instance& instance, bool threaded_recording, vk::Queue queue_)
+    : queue{queue_ ? queue_ : instance.GetGraphicsQueue()}, instance{instance}, work_semaphore{instance}, command_pool{instance, &work_semaphore} {
     // ps4rt: PS4RT_VK_RECORD_THREAD=0 records on the calling thread.
     const char* env = std::getenv("PS4RT_VK_RECORD_THREAD");
     if (threaded_recording && !(env && env[0] == '0')) {
@@ -422,7 +422,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
     static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
         vk::PipelineStageFlagBits::eAllCommands,
-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eAllCommands, // Presenter::Show copies another queue's picture
     };
 
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
@@ -444,7 +444,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     };
 
     ImGui::Core::TextureManager::Submit();
-    auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
+    auto submit_result = queue.submit(submit_info, info.fence);
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
     work_semaphore.Refresh();

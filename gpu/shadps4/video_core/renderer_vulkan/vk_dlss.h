@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // ps4rt: NVIDIA DLSS Super Resolution through the optional ps4rt_dlss.dll bridge (gpu/
-// dlss_bridge, MIT), loaded at run time from next to ps4rt-probe.exe together with NVIDIA's
+// dlss_bridge, MIT), loaded at run time from next to ps4rt.exe together with NVIDIA's
 // nvngx_dlss.dll. The port itself contains no NVIDIA code; without the DLLs, on other GPUs or
 // with PS4RT_DLSS=0 nothing changes. Adapted from IFreemz/shadPS4-Bloodborne-DLSS-FSR
 // (vk_dlss_ngx).
@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "video_core/renderer_vulkan/frame_gen_camera.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 namespace Vulkan {
@@ -46,15 +47,16 @@ public:
     struct FeatureDesc {
         u32 input_width, input_height, output_width, output_height;
         int quality;
+        bool depth_inverted;
         bool hdr;
         bool operator==(const FeatureDesc&) const = default;
     };
+    /// color, depth and motion in ShaderReadOnlyOptimal, output in General.
     struct Frame {
         Resource color, depth, motion, output;
         float jitter_x, jitter_y;
         bool reset;
         float frame_ms;
-        float sharpness;
     };
 
     /// DLSS quality mode for an output/render size ratio (0 DLAA .. 4 Ultra Performance).
@@ -64,6 +66,29 @@ public:
     bool CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc);
     bool Evaluate(vk::CommandBuffer command, const Frame& frame);
     void ReleaseFeature();
+
+    /// Frame Generation (nvngx_dlssg.dll, GeForce RTX 40 and later).
+    struct FrameGenDesc {
+        u32 width, height;
+        vk::Format format;
+        bool operator==(const FrameGenDesc&) const = default;
+    };
+    /// picture (finished), depth and motion in ShaderReadOnlyOptimal, output in General. Cameras
+    /// without jitter.
+    struct FrameGenInput {
+        Resource picture, depth, motion, output;
+        FrameGenCamera::Camera now, before;
+        float near_plane, far_plane, vertical_fov;
+        float jitter_x, jitter_y;
+        bool depth_inverted, reset;
+    };
+    [[nodiscard]] bool FrameGenAvailable() const;
+    [[nodiscard]] bool HasFrameGen(const FrameGenDesc& desc) const;
+    /// As CreateFeature: the GPU must be done with the previous one.
+    bool CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc);
+    /// Records the picture half way between the previous call's and this one.
+    bool EvaluateFrameGen(vk::CommandBuffer command, const FrameGenInput& input);
+    void ReleaseFrameGen();
 
 private:
     Dlss();

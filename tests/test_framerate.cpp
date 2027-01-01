@@ -5,7 +5,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+#ifndef _WIN32
 #include <sys/mman.h>
+#else
+#include <windows.h>
+#define PROT_READ 1
+#define PROT_WRITE 2
+static int mprotect(void* at, std::size_t size, int) {
+    DWORD previous;
+    return VirtualProtect(at, size, PAGE_READWRITE, &previous) ? 0 : -1;
+}
+static void munmap(void* at, std::size_t) { VirtualFree(at, 0, MEM_RELEASE); }
+#endif
 #include "ps4rt_framerate.h"
 #include "ps4rt_graphics.h"
 
@@ -60,6 +72,34 @@ int main() {
     assert(Apply(o.data(), 30, state));
     assert(Read(o).fps == 60.0f);
 
+    // Variable: any rate above 30, recognised on the next call; 30 restores the game's values.
+    o = Object(1, 30.0f, 2);
+    state = {};
+    assert(Apply(o.data(), 87.3f, state) && state.applied == 87 && Read(o).fps == 87.3f);
+    assert(Apply(o.data(), 30.01f, state) && state.applied > 30 && Read(o).interval == 1);
+    assert(Apply(o.data(), 30, state) && state.applied == 30 && Read(o).fps == 30.0f);
+
+    // Gameplay pacing: normal speed on average, within the cap, no sudden changes.
+    for (const int cap : {90, 120, 240}) {
+        for (const float rate : {40.0f, 60.0f, 83.0f, 90.0f, 170.0f, 224.0f}) {
+            if (rate > float(cap)) continue;
+            Ps4RtFramerate::Sakura::Pacer pacer;
+            double wall = 0.0, game = 0.0;
+            float previous = 0.0f;
+            for (int i = 0; i < 6000; ++i) {
+                float elapsed = 1.0f / rate * (i % 2 ? 1.15f : 0.85f);
+                if (i == 3000) elapsed = 2.0f; // a load: not made up for
+                else wall += elapsed;
+                const float step = pacer.Next(elapsed, cap, -1.0f);
+                assert(step >= 1.0f / cap - 1e-6f && step < 1.0f / 30);
+                assert(previous == 0.0f || (step < previous * 1.16f && step > previous * 0.84f));
+                previous = step;
+                game += step;
+            }
+            assert(std::abs(game / wall - 1.0) < 0.005);
+        }
+    }
+
     // Unexpected contents: nothing written.
     for (auto bad : {Object(0, 30.0f, 2), Object(1, 45.0f, 2), Object(1, 30.0f, 3)}) {
         State s;
@@ -77,9 +117,15 @@ int main() {
     {
         using namespace Ps4RtFramerate::Sakura;
         const std::size_t size = 0x1423000;
+#ifdef _WIN32
+        auto* image = static_cast<std::uint8_t*>(
+            VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        assert(image);
+#else
         auto* image = static_cast<std::uint8_t*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
                                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         assert(image != MAP_FAILED);
+#endif
         const std::uint8_t sites[4][7] = {{5, 0xc5, 0xea, 0x59, 0x58, 0x04},
                                           {5, 0xc5, 0xea, 0x59, 0x58, 0x08},
                                           {6, 0xc4, 0xc1, 0x6a, 0x59, 0x67, 0x04},
@@ -196,6 +242,10 @@ int main() {
         std::memcpy(motrack_area[0].data(), image + 0x221d10, 0x30);
         std::memcpy(motrack_mid.data(), image + 0x224c30, 0x80);
         std::memcpy(motrack_area[2].data(), image + 0x2252c0, 0x30);
+        // Cutscene clock: vmulss [30.0](%rip), %xmm0, %xmm0.
+        const std::uint8_t clock_code[8] = {0xc5, 0xfa, 0x59, 0x05, 0xf6, 0x4d, 0xf6, 0x00};
+        const std::uintptr_t clock_at = 0x1cde86;
+        std::memcpy(image + clock_at, clock_code, 8);
         assert(DashFixState(image) == DashFix::Original);
 
         assert(SetDashFix(image, true) && DashFixState(image) == DashFix::Fixed);
@@ -267,7 +317,7 @@ int main() {
             assert(cap_at + 8 + rel == DashCave);
         }
         // The thrust test jumps to the routine at 0x50, which branches back to the original
-        // targets (jbe 0x9d528b, jmp 0x9d510a) after comparing against limit x 0.5.
+        // targets (jbe 0x9d528b, jmp 0x9d510a) after comparing against limit x 0.125.
         {
             const std::uint8_t* p = image + jump_at;
             std::int32_t rel;
@@ -302,23 +352,69 @@ int main() {
             assert(std::memcmp(r + 0x2d, store, 9) == 0);
             assert(std::memcmp(r + 0x36, store_prev, 9) == 0 && r[0x3f] == 0xc3);
         }
-        // The boost calls the routine at 0xb0: vmovss 0x50(%r12), %xmm0; vmulss of the 0.5 at
-        // DashCave + 4; vinsertps $0x1d, %xmm0, %xmm0, %xmm0; ret.
+        // The boost calls TimeCave + 0x10.
         {
             const std::uint8_t* p = image + boost_at;
             std::int32_t rel;
             std::memcpy(&rel, p + 1, 4);
-            assert(p[0] == 0xe8 && boost_at + 5 + rel == DashCave + 0xb0);
+            assert(p[0] == 0xe8 && boost_at + 5 + rel == TimeCave + 0x10);
             for (int i = 5; i < 8; ++i) assert(p[i] == 0x90);
-            const std::uint8_t* r = image + DashCave + 0xb0;
-            const std::uint8_t load[7] = {0xc4, 0xc1, 0x7a, 0x10, 0x44, 0x24, 0x50};
-            assert(std::memcmp(r, load, 7) == 0);
-            std::int32_t k_rel;
-            std::memcpy(&k_rel, r + 0xb, 4);
-            assert(r[7] == 0xc5 && r[8] == 0xfa && r[9] == 0x59 && r[10] == 0x05);
-            assert(DashCave + 0xbf + k_rel == DashCave + 4);
-            const std::uint8_t insert[7] = {0xc4, 0xe3, 0x79, 0x21, 0xc0, 0x1d, 0xc3};
-            assert(std::memcmp(r + 0xf, insert, 7) == 0);
+            // Its settings load reads the slot.
+            std::memcpy(&rel, image + TimeCave + 0x1b, 4);
+            assert(TimeCave + 0x1f + rel == SettingsSlot);
+        }
+        // The cutscene clock, run as the game does: call, then vaddss %xmm1, %xmm0, %xmm0.
+        {
+            const std::uint8_t* p = image + clock_at;
+            std::int32_t rel;
+            std::memcpy(&rel, p + 1, 4);
+            assert(p[0] == 0xe8 && clock_at + 5 + rel == TimeCave + 0x40);
+            const auto advance = [&](float time, float step) {
+                float out = step, base = time;
+                const auto* routine = image + TimeCave + 0x40;
+                asm volatile("vmovss %0, %%xmm0; vmovss %1, %%xmm1; call *%2;"
+                             "vaddss %%xmm1, %%xmm0, %%xmm0; vmovss %%xmm0, %0"
+                             : "+m"(out), "+m"(base)
+                             : "r"(routine)
+                             : "xmm0", "xmm1", "xmm2", "xmm3", "rcx", "memory", "cc");
+                return out;
+            };
+            auto& clock = Clock();
+            clock = {};
+            assert(advance(0.0f, 1.0f / 60) == 0.5f && clock.seen == 1 && clock.frame == 0.5f);
+            assert(advance(0.5f, 1.0f / 60) == 1.0f);
+            assert(advance(7.0f, 1.0f / 30) == 8.0f);
+            assert(advance(618.9f, 1.0f / 60) == 619.0f);           // never past a whole frame
+            assert(advance(8191.99f, 0.0001f) == 8192.0f);          // near one: exactly it
+            assert(advance(12.0f, 0.0f) == 12.0f);                  // paused
+            clock = {};
+            assert(std::abs(advance(5.0f, 0.5f) - 20.0f) < 1e-4f && !clock.seen); // fast-forward
+
+            // At any frame rate a cutscene reaches every whole frame, at normal speed.
+            for (const float rate : {35.0f, 47.0f, 60.0f, 77.3f, 90.0f, 101.0f, 120.0f, 173.0f, 224.0f, 240.0f}) {
+                Pacer pacer;
+                const float real = 1.0f / rate;
+                float time = 0.0f;
+                double wall = 0.0;
+                int whole = 0;
+                clock = {};
+                for (int i = 0; i < 20000; ++i) {
+                    // Uneven frame times, as on a real machine.
+                    const float elapsed = real * (i % 3 == 0 ? 1.2f : 0.9f);
+                    wall += elapsed;
+                    const float step = pacer.Next(elapsed, 240, clock.seen ? clock.frame : -1.0f);
+                    assert(step > 1.0f / 500 && step < 1.0f / 30);
+                    clock.seen = 0;
+                    const float next = advance(time, step);
+                    assert(next > time && next <= std::floor(time) + 1.0f);
+                    whole += next == std::floor(next);
+                    time = next;
+                }
+                assert(whole == int(time));
+                const double speed = time / (wall * 30.0);
+                if (speed < 0.995 || speed > 1.005) std::fprintf(stderr, "cutscene at %.1f: speed %.4f\n", rate, speed);
+                assert(speed > 0.995 && speed < 1.005);
+            }
         }
         // The side-step cap calls the routine at 0xd0: vmovss DashCave(%rip), %xmm2 (1/30);
         // vmulss 0x18(%rdx), %xmm2, %xmm2; ret.
@@ -395,7 +491,7 @@ int main() {
         std::memcpy(&half, image + DashCave + 4, 4);
         float fps;
         std::memcpy(&fps, image + DashCave + 8, 4);
-        assert(k == 1.0f / 30.0f && half == 0.5f && fps == 30.0f);
+        assert(k == 1.0f / 30.0f && half == 0.125f && fps == 30.0f);
         assert(SetDashFix(image, true)); // already fixed: nothing to do
 
         // Off: original bytes back, routine left in the padding.
@@ -418,6 +514,7 @@ int main() {
         assert(std::memcmp(motrack_area[0].data(), image + 0x221d10, 0x30) == 0);
         assert(std::memcmp(motrack_mid.data(), image + 0x224c30, 0x80) == 0);
         assert(std::memcmp(motrack_area[2].data(), image + 0x2252c0, 0x30) == 0);
+        assert(std::memcmp(clock_code, image + clock_at, 8) == 0);
         assert(SetDashFix(image, true) && SetDashFix(image, false));
 
         // Unexpected bytes at a site or in the padding: nothing written.

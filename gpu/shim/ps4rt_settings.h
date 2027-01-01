@@ -6,8 +6,11 @@
 #pragma once
 
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+
+#include "ps4rt_effect_options.h"
 
 namespace Ps4RtSettings {
 
@@ -95,13 +98,21 @@ struct Values {
     std::atomic<bool> stale_readback{true};
     /// Ps4RtGraphics::Anisotropies; the samplers read startup_anisotropy.
     std::atomic<int> anisotropy{0};
-    /// CUSA16429 PostEdge outlines: 0 native, 2 off.
+    /// CUSA16429 outlines: 0 native, 2 off (at the PostEdge draw), 3 characters only, 4 scenery
+    /// only (ps4rt_effects.h).
     /// Live; read by the rasterizer at the PostEdge draw.
     std::atomic<int> outlines{0};
     /// Ps4RtGraphics::Framerates; live. framerate_max is set by the game's frame rate hook
     /// (30: no hook for this game, the menu hides the option).
     std::atomic<int> framerate{30};
     std::atomic<int> framerate_max{30};
+    /// Set by the frame rate hook: the variable modes' frame rate cap for the present thread,
+    /// 0 in the fixed modes.
+    std::atomic<int> variable_cap{0};
+    /// The game's own anti-aliasing type (ps4rt_effects.h), -1 keeps its choice; live.
+    std::atomic<int> game_aa{-1};
+    /// The game's effects by Ps4RtEffects::Option, 0 the game's own; live.
+    std::array<std::atomic<int>, Ps4RtEffects::OptionCount> effects{};
     /// Ps4RtEffects::Preset (ps4rt_effects.h): 0 Max (the game's effects) to 3 Lowest; live. The
     /// menu shows it once the game's hook is found.
     std::atomic<int> graphics_preset{0};
@@ -138,6 +149,11 @@ struct Values {
     /// DLSS (ps4rt_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
+    /// DLSS Frame Generation: a generated frame between every two of the game's (menu; live,
+    /// needs DLSS as the upscaler). `frame_gen_limit`: the game's highest frame rate while it
+    /// runs (Ps4RtGraphics::FrameGenLimit), 0 when it does not; written by the renderer.
+    std::atomic<bool> frame_gen{false}, frame_gen_supported{false};
+    std::atomic<int> frame_gen_limit{0};
 
     /// Startup settings for the explicit PS4RT_RENDER_RES compatibility patch only.
     int startup_preset = NativeAA;

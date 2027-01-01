@@ -113,6 +113,7 @@ bool cancel_sound_just_played = false;
 bool cancel_was_in_child_panel = false;
 // Achievements share the menu with the settings pages; menu_tab keeps the last one.
 constexpr int AchievementsTab = 4;
+constexpr int EffectsTab = 3; // the compact menu's Effects page
 // The installer runs out-of-process. Existing add-on mounts are immutable until restart.
 std::atomic<int> dlc_installer_state{0}; // 0 idle, 1 running, 2 unchanged, 3 added, -1 failed
 
@@ -435,7 +436,7 @@ std::string OverlayText() {
     P::Sample sample = P::Latest();
     sample.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = UpscalerLabel(s.upscaler);
+    sample.upscaler = s.frame_gen_limit ? "DLSS + Frame Generation" : UpscalerLabel(s.upscaler);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -513,13 +514,32 @@ void FramerateRow() {
     namespace G = Ps4RtGraphics;
     auto& s = Ps4RtSettings::Get();
     if (s.framerate_max <= G::Framerates[0]) return;
-    static const char* const framerate_labels[] = {"30 (original)", "60", "90", "120"};
+    static const char* const framerate_labels[] = {"30 (original)", "60", "Variable (VRR), up to 90",
+                                                   "Variable (VRR), up to 120",
+                                                   "Variable (VRR), up to 240"};
     int count = 0;
     while (count < int(G::Framerates.size()) && G::Framerates[count] <= s.framerate_max) ++count;
     ChoiceRow("Framerate", s.framerate, framerate_labels, G::Framerates.data(), count,
               "The game's own frame rate; game speed stays normal. Applies live. If an area "
-              "misbehaves at a higher rate, switch back to 30. When the PC cannot hold the "
-              "chosen rate, the game runs slower instead of skipping frames.");
+              "misbehaves at a higher rate, switch back to 30. At 30 and 60, the game slows down "
+              "when the PC cannot hold the rate. Variable keeps normal speed at any rate from 30 "
+              "to its limit and shows each frame when it is ready; it is made for VRR displays "
+              "(G-Sync, FreeSync) and is experimental.");
+}
+
+// DLSS Frame Generation (Vulkan::Presenter), on GPUs that have it. Live.
+void FrameGenRow() {
+    auto& s = Ps4RtSettings::Get();
+    if (!s.frame_gen_supported) return;
+    CheckRow("DLSS Frame Generation", s.frame_gen,
+             s.frame_gen && s.upscaler != Ps4RtSettings::UpscalerDlss
+                 ? "Not running: it needs DLSS as the upscaler."
+             : s.frame_gen && !s.frame_gen_limit
+                 ? "Not running: the display's refresh rate is too low for twice the game's frame rate."
+                 : "Shows a generated frame between every two of the game's. The game itself is limited to "
+                   "half the display's refresh rate, so it helps most when the game runs at about "
+                   "that or less; input feels a little slower. Moving characters can show faint smears. "
+                   "The FPS counter counts both kinds of frame. Experimental. Applies live.");
 }
 
 // The game's post effects turned down, when the game has the hook (ps4rt_effects.h). Live.
@@ -535,6 +555,34 @@ void GraphicsPresetRow() {
               "Lowest also turns off anti-aliasing, the outlines and depth of field (about a "
               "third faster on weak GPUs; some battle effects such as sword trails go with "
               "depth of field). Applies live.");
+}
+
+// The anti-aliasing the game itself applies, through the same hook as the graphics preset. Live.
+void GameAaRow() {
+    auto& s = Ps4RtSettings::Get();
+    if (!s.graphics_preset_available) return;
+    const bool upscaler = s.upscaler != Ps4RtSettings::UpscalerOff;
+    static const char* const labels[] = {"Game default", "Off", "FXAA", "SMAA", "TAA"};
+    static constexpr int values[] = {-1, 0, 2, 3, 1};
+    ChoiceRow("Game anti-aliasing", s.game_aa, labels, values, upscaler ? 4 : 5,
+              "The game's own edge smoothing, separate from the upscaler's. Off is the sharpest and "
+              "suits DLSS, FSR 3.1 and FSR 4, which smooth edges themselves. TAA is offered only "
+              "without an upscaler. Overrides the graphics preset's choice. Applies live.");
+}
+
+// The game's own effects (ps4rt_effect_options.h), once the game's hook is found. Live.
+void EffectsPage() {
+    auto& s = Ps4RtSettings::Get();
+    if (!s.graphics_preset_available) {
+        ImGui::TextDisabled("Available once the game has started.");
+        return;
+    }
+    if (!BeginRows("##effects")) return;
+    for (int i = 0; i < Ps4RtEffects::OptionCount; ++i) {
+        const auto& option = Ps4RtEffects::Options[i];
+        ChoiceRow(option.label, s.effects[i], option.choices.data(), nullptr, option.count, option.help);
+    }
+    ImGui::EndTable();
 }
 
 void CompactGraphics() {
@@ -572,18 +620,25 @@ void CompactGraphics() {
                 labels[count] = output_labels[o];
                 values[count++] = o;
             }
-            ChoiceRow("FSR Upscale output", s.output_res, labels, values, count,
-                      "This setting has no effect unless FSR is enabled. Only resolutions larger than "
+            ChoiceRow("Upscale output", s.output_res, labels, values, count,
+                      "This setting has no effect unless FSR or DLSS is enabled. Only resolutions larger than "
                       "the Internal resolution, at its aspect and up to 3x (FSR's range), are offered; "
-                      "Native enables FSR anti-aliasing without upscaling. Applies live.");
+                      "Native enables anti-aliasing without upscaling (DLAA with DLSS). Applies live.");
         }
         ChoiceRow("Display mode", s.display_mode, Ps4RtGraphics::DisplayModeNames.data(),
                   nullptr, Ps4RtGraphics::DisplayModeCount,
                   "Windowed, borderless window or fullscreen. Applies immediately.");
         CheckRow("FPS counter", s.show_fps, "Shows the frame rate in a corner of the screen. Applies live.");
-        static const char* const providers[] = {"Off / Original", "FSR 1", "FSR 3.1", "FSR 4 v07"};
-        static constexpr int provider_values[] = {Ps4RtSettings::UpscalerOff,
-            Ps4RtSettings::UpscalerFsr1, Ps4RtSettings::UpscalerFsr3, Ps4RtSettings::UpscalerFsr4};
+        const char* providers[5] = {"Off / Original", "FSR 1", "FSR 3.1"};
+        int provider_values[5] = {Ps4RtSettings::UpscalerOff, Ps4RtSettings::UpscalerFsr1,
+                                  Ps4RtSettings::UpscalerFsr3};
+        int provider_count = 3;
+        const auto offer = [&](const char* label, int value) {
+            providers[provider_count] = label;
+            provider_values[provider_count++] = value;
+        };
+        if (s.fsr4_supported) offer("FSR 4 v07", Ps4RtSettings::UpscalerFsr4);
+        if (s.dlss_supported) offer("DLSS / DLAA", Ps4RtSettings::UpscalerDlss);
         // Commit the provider together with its required motion/jitter settings.
         std::atomic<int> provider{s.upscaler.load()};
         // The footnote also carries any reason FSR cannot run right now.
@@ -591,15 +646,18 @@ void CompactGraphics() {
         upscaler_help = "FSR reconstructs the scene before the HUD. FSR 1 is the light one for "
                         "weak GPUs: it upscales each frame on its own (no anti-aliasing, best with "
                         "the game's own on). FSR 3.1 and 4 rebuild the image over several frames "
-                        "(smoother edges, heavier). Off uses the original image with ordinary "
+                        "(smoother edges, heavier). DLSS (GeForce RTX) does too, and is DLAA "
+                        "at Native output. Off uses the original image with ordinary "
                         "display scaling. Applies live.";
         if (s.upscaler != Ps4RtSettings::UpscalerOff)
             if (const char* problem = s.temporal_problem.load()) upscaler_help += std::string(" ") + problem;
         if (!s.fsr4_supported)
             upscaler_help += " FSR 4 v07 requires GPU features unavailable on this device. FSR 3.1 remains available.";
         if (const char* problem = s.fsr4_problem.load()) upscaler_help += std::string(" ") + problem;
+        if (const char* problem = s.dlss_problem.load())
+            upscaler_help += std::string(" DLSS: ") + problem;
         ChoiceRow("Upscaling / anti-aliasing", provider, providers, provider_values,
-                  s.fsr4_supported ? 4 : 3, upscaler_help.c_str());
+                  provider_count, upscaler_help.c_str());
         if (provider != s.upscaler)
             Ps4RtSettings::SetSceneUpscaler(provider, false);
         const bool temporal = s.upscaler != Ps4RtSettings::UpscalerOff;
@@ -607,10 +665,13 @@ void CompactGraphics() {
         ChoiceRow("Anisotropic filtering", s.anisotropy, anisotropy_labels,
                   Ps4RtGraphics::Anisotropies.data(), int(Ps4RtGraphics::Anisotropies.size()),
                   "Sharpens textures viewed at an angle. Works with FSR. Applies after restarting the game.");
+        GameAaRow();
         FramerateRow();
-        static const char* const outline_labels[] = {"Native", "Off"};
-        static constexpr int outline_values[] = {0, 2};
-        ChoiceRow("Outlines", s.outlines, outline_labels, outline_values, 2,
+        FrameGenRow();
+        static const char* const outline_labels[] = {"Native", "Off", "Characters only", "Scenery only"};
+        static constexpr int outline_values[] = {0, 2, 3, 4};
+        ChoiceRow("Outlines", s.outlines, outline_labels, outline_values,
+                  s.graphics_preset_available ? 4 : 2,
                   "The game's ink outlines on walls and surfaces. Off removes them, including the lines on surface creases (walls, mouldings) that can break up and flicker; characters keep their own outlines. Applies live.");
         GraphicsPresetRow();
         Row("Sharpening");
@@ -854,17 +915,23 @@ void Menu() {
         // Graphics and Achievements share the compact panel (adapted from the Code Fairy
         // port). L1 / R1 or Q / E swap pages; the Graphics page keeps its original rows,
         // controls and one-press Circle close. Only the achievement page uses child panels.
-        const bool swap_page = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) ||
-                               ImGui::IsKeyPressed(ImGuiKey_E, false) ||
-                               ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) ||
-                               ImGui::IsKeyPressed(ImGuiKey_Q, false);
-        if (!ImGui::GetIO().WantTextInput && swap_page)
-            requested_tab = s.menu_tab == AchievementsTab ? 0 : AchievementsTab;
-        if (requested_tab >= 0 && requested_tab != AchievementsTab) requested_tab = 0;
+        static constexpr std::array pages{0, EffectsTab, AchievementsTab};
+        static constexpr std::array page_names{"Graphics", "Effects", "Achievements"};
+        const auto page_of = [](int tab) {
+            const auto it = std::find(pages.begin(), pages.end(), tab);
+            return it == pages.end() ? 0 : int(it - pages.begin());
+        };
+        const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
+                         : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? 2
+                                                                                                                     : 0;
+        if (!ImGui::GetIO().WantTextInput && step)
+            requested_tab = pages[(page_of(s.menu_tab) + step) % int(pages.size())];
+        if (requested_tab >= 0) requested_tab = pages[page_of(requested_tab)];
         if (ImGui::BeginTabBar("##compact_tabs")) {
-            for (int tab : {0, AchievementsTab}) {
+            for (int page = 0; page < int(pages.size()); ++page) {
+                const int tab = pages[page];
                 const auto flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
-                if (!ImGui::BeginTabItem(tab == AchievementsTab ? "Achievements" : "Graphics", nullptr, flags))
+                if (!ImGui::BeginTabItem(page_names[page], nullptr, flags))
                     continue;
                 if (s.menu_tab != tab) { s.menu_tab = tab; dirty = true; }
                 if (tab == AchievementsTab) {
@@ -872,6 +939,8 @@ void Menu() {
                     if (ImGui::BeginChild("##compact_body", ImVec2(0, -footer)))
                         Ps4RtAchievementsUi::List(base_scale);
                     ImGui::EndChild();
+                } else if (tab == EffectsTab) {
+                    EffectsPage();
                 } else {
                     CompactGraphics();
                 }
@@ -885,12 +954,12 @@ void Menu() {
         ImGui::Separator();
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", footer_help ? footer_help : achievements_page ?
-            PadText("D-pad: navigate. Cross: enter the list. Circle: back. L1 / R1 or Q / E: Graphics.",
-                    "D-pad: navigate. A: enter the list. B: back. LB / RB or Q / E: Graphics.",
-                    "D-pad: navigate. B: enter the list. A: back. L / R or Q / E: Graphics.") :
-            PadText("D-pad: navigate. Cross: select. Circle: back. L1 / R1 or Q / E: Achievements. Choices save on close.",
-                    "D-pad: navigate. A: select. B: back. LB / RB or Q / E: Achievements. Choices save on close.",
-                    "D-pad: navigate. B: select. A: back. L / R or Q / E: Achievements. Choices save on close."));
+            PadText("D-pad: navigate. Cross: enter the list. Circle: back. L1 / R1 or Q / E: pages.",
+                    "D-pad: navigate. A: enter the list. B: back. LB / RB or Q / E: pages.",
+                    "D-pad: navigate. B: enter the list. A: back. L / R or Q / E: pages.") :
+            PadText("D-pad: navigate. Cross: select. Circle: back. L1 / R1 or Q / E: pages. Choices save on close.",
+                    "D-pad: navigate. A: select. B: back. LB / RB or Q / E: pages. Choices save on close.",
+                    "D-pad: navigate. B: select. A: back. L / R or Q / E: pages. Choices save on close."));
         ImGui::PopTextWrapPos();
         if (!achievements_page) {
             if (ImGui::Button("Close")) keep_open = false;
@@ -1518,7 +1587,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.PhysicalDevice = instance.GetPhysicalDevice();
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
-    info.Queue = instance.GetGraphicsQueue();
+    info.Queue = instance.GetPresentQueue(); // drawn and uploaded on the present thread
     // Font atlas, achievement icons (46 in CUSA16429, kept for the overlay lifetime) and the
     // save list pictures (up to 33, and a closed list's until freed).
     info.DescriptorPoolSize = 512;
@@ -1661,10 +1730,11 @@ bool HandleEvent(const SDL_Event& event) {
             return true;
         }
         if (is_open && event.key.key == SDLK_ESCAPE &&
-            (ImGui::IsPopupOpen("Exit game?") || ImGui::IsPopupOpen("Restart game?") ||
-             ImGui::IsPopupOpen("Restart for DLC?") || Ps4RtMenuNavigation::ChildPanelFocused())) {
-            // Let Escape cancel the exit or restart confirmation, or leave the achievement
-            // list, instead of closing the panel.
+            (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) ||
+             Ps4RtMenuNavigation::ChildPanelFocused())) {
+            // Let Escape cancel a confirmation or dropdown, or leave the achievement list, instead
+            // of closing the panel. Events arrive between frames, when there is no current window:
+            // looking a popup up by name would dereference it.
             if (down && !event.key.repeat) menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
             io.AddKeyEvent(ImGuiKey_Escape, down);
             return true;

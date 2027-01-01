@@ -6,6 +6,7 @@
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
+#include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "sdl_window.h"
@@ -18,6 +19,7 @@
 #include "ps4rt_graphics.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/frame_gen_pacing.h"
 
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -340,7 +342,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     : window{window_}, liverpool{liverpool_},
       instance{window, EmulatorSettings.GetGpuId(), EmulatorSettings.IsVkValidationEnabled(),
                EmulatorSettings.IsVkCrashDiagnosticEnabled()},
-      draw_scheduler{instance, true}, present_scheduler{instance}, flip_scheduler{instance},
+      draw_scheduler{instance, true}, present_scheduler{instance, false, instance.GetPresentQueue()}, flip_scheduler{instance},
       swapchain{instance, window}, runtime{instance, draw_scheduler},
       rasterizer{std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)},
       texture_cache{rasterizer->GetTextureCache()} {
@@ -688,6 +690,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     
     
 
+    draw_scheduler.EndRendering();
+    GenerateFrame(frame, cmdbuf);
+
     // Flush frame creation commands.
     frame->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
     frame->ready_tick = draw_scheduler.CurrentTick();
@@ -719,6 +724,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
+    frame->has_generated = false;
 
     auto& scheduler = present_thread ? present_scheduler : draw_scheduler;
 
@@ -848,6 +854,34 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
+static void SleepUntil(std::chrono::steady_clock::time_point time) {
+    const auto left = time - std::chrono::steady_clock::now();
+    if (left > std::chrono::microseconds(100) && left < std::chrono::milliseconds(50)) {
+        Common::AccurateSleep(left, nullptr, false);
+    }
+}
+
+// PS4RT_PACE_LOG: how evenly the generated and the real pictures are shown.
+static void LogPace(bool generated, std::chrono::nanoseconds before_real, std::chrono::nanoseconds before_generated) {
+    static const bool on = std::getenv("PS4RT_PACE_LOG") != nullptr;
+    if (!on) return;
+    static int frames = 0, pairs = 0;
+    static std::array<double, 2> sum{}, squares{};
+    if (generated) {
+        ++pairs;
+        const std::array ms{double(before_generated.count()) * 1e-6, double(before_real.count()) * 1e-6};
+        for (int i = 0; i < 2; ++i) sum[i] += ms[i], squares[i] += ms[i] * ms[i];
+    }
+    if (++frames < 300) return;
+    if (pairs) {
+        const auto spread = [&](int i) { return std::sqrt(std::max(0.0, squares[i] / pairs - std::pow(sum[i] / pairs, 2))); };
+        std::printf("Frame generation: %d/300 generated; ms before a generated picture %.2f +- %.2f, a real one %.2f +- %.2f\n",
+                    pairs, sum[0] / pairs, spread(0), sum[1] / pairs, spread(1));
+    }
+    frames = pairs = 0;
+    sum = squares = {};
+}
+
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     // Free the frame for reuse
     const auto free_frame = [&] {
@@ -866,6 +900,35 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         return;
     }
 
+    const auto device = instance.GetDevice();
+    const bool generated = frame->has_generated && !is_reusing_frame;
+    std::chrono::steady_clock::time_point first{};
+    if (generated) {
+        // The generated picture is half way from the previous real one: both are shown at even
+        // distances, from when the GPU has finished them.
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1,
+                                         .pSemaphores = &frame->ready_semaphore,
+                                         .pValues = &frame->ready_tick};
+        (void)device.waitSemaphores(wait, 1'000'000'000);
+        const auto plan = FrameGenPacing::Next(std::chrono::steady_clock::now(), last_shown, frame->interval);
+        SleepUntil(plan.generated);
+        first = std::chrono::steady_clock::now();
+        if (Show(frame, frame->generated, false)) {
+            SleepUntil(first + plan.gap);
+        }
+    }
+    const auto second = std::chrono::steady_clock::now();
+    LogPace(generated, second - first, first - last_shown);
+    last_shown = second;
+    Show(frame, frame->image, true);
+
+    free_frame();
+    if (!is_reusing_frame && is_game_frame) {
+        DebugState.IncFlipFrameNum();
+    }
+}
+
+bool Presenter::Show(Frame* frame, vk::Image picture, bool last) {
     // Recreate the swapchain if the window was resized.
     swapchain.UpdateVsync();
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
@@ -877,17 +940,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
-            free_frame();
-            return;
+            return false;
         }
     }
 
     // Reset fence for queue submission. Do it here instead of GetRenderFrame() because we may
     // skip frame because of slow swapchain recreation. If a frame skip occurs, we skip signal
     // the frame's present fence and future GetRenderFrame() call will hang waiting for this frame.
-    const auto reset_result = instance.GetDevice().resetFences(frame->present_done);
-    ASSERT_MSG(reset_result == vk::Result::eSuccess,
-               "Unexpected error resetting present done fence: {}", vk::to_string(reset_result));
+    if (last) {
+        const auto reset_result = instance.GetDevice().resetFences(frame->present_done);
+        ASSERT_MSG(reset_result == vk::Result::eSuccess,
+                   "Unexpected error resetting present done fence: {}", vk::to_string(reset_result));
+    }
 
     // ps4rt: the game frame is blitted (letterboxed) straight into the swapchain image.
     const vk::Image swapchain_image = swapchain.Image();
@@ -928,7 +992,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 .newLayout = vk::ImageLayout::eTransferSrcOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
+                .image = picture,
                 .subresourceRange = color_range,
             },
         };
@@ -944,11 +1008,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
         
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
+        cmdbuf.blitImage(picture, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
                          vk::ImageLayout::eTransferDstOptimal,
                          MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
                          vk::Filter::eLinear);
-        if (Ps4RtScreenshot::Consume() != 0) {
+        if (last && Ps4RtScreenshot::Consume() != 0) {
             CaptureScreenshot(instance, scheduler, cmdbuf, *frame, Ps4RtScreenshot::TakeName());
         }
         // ps4rt: the settings menu / FPS counter over the frame, at display resolution.
@@ -974,7 +1038,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 .newLayout = vk::ImageLayout::eGeneral,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
+                .image = picture,
                 .subresourceRange = color_range,
             },
         };
@@ -1008,20 +1072,161 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
-    info.AddSignal(frame->present_done);
+    if (last) {
+        info.AddSignal(frame->present_done);
+    }
     scheduler.Flush(info);
 
-    // Present to swapchain.
+    // Present to swapchain. Its own queue is used by this thread only: waiting for the display
+    // does not hold up the game's submissions then.
     {
-        std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        std::unique_lock submit_lock{Scheduler::submit_mutex, std::defer_lock};
+        if (instance.GetPresentQueue() == instance.GetGraphicsQueue()) {
+            submit_lock.lock();
+        }
         if (!swapchain.Present() && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
+    return true;
+}
 
-    free_frame();
-    if (!is_reusing_frame && is_game_frame) {
-        DebugState.IncFlipFrameNum();
+void Presenter::GenerateFrame(Frame* frame, vk::CommandBuffer cmdbuf) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_prepared);
+    last_prepared = now;
+    if (elapsed < std::chrono::milliseconds(50)) {
+        frame_interval = frame_interval.count() ? (frame_interval * 7 + elapsed) / 8 : elapsed;
+    }
+    frame->interval = frame_interval;
+    frame->has_generated = false;
+
+    auto& settings = Ps4RtSettings::Get();
+    Dlss* dlss = Dlss::Get();
+    if (!settings.frame_gen || settings.upscaler != Ps4RtSettings::UpscalerDlss) {
+        frame_gen_failed = false; // switching it off and on tries again
+    }
+    const int limit =
+        settings.frame_gen && settings.frame_gen_supported && !frame_gen_failed && !frame->is_hdr &&
+                settings.upscaler == Ps4RtSettings::UpscalerDlss
+            ? Ps4RtGraphics::FrameGenLimit(int(Ps4RtDisplayRefreshHz()), settings.variable_cap, settings.framerate)
+            : 0;
+    if (settings.frame_gen_limit.exchange(limit) != limit) {
+        std::printf("Frame generation: %s (game up to %d FPS)\n", limit ? "on" : "off", limit);
+        if (!limit && dlss) {
+            draw_scheduler.WaitSubmitted();
+            dlss->ReleaseFrameGen();
+        }
+    }
+    TemporalUpscaler::FrameGenScene scene{};
+    const bool fresh = rasterizer->GetUpscaler().TakeFrameGenScene(scene);
+    if (!limit || !fresh) {
+        frame_gen_history = false;
+        return;
+    }
+
+    const auto device = instance.GetDevice();
+    const Dlss::FrameGenDesc desc{frame->width, frame->height, frame->format};
+    bool ok = true;
+    if (!dlss->HasFrameGen(desc)) {
+        draw_scheduler.WaitSubmitted();
+        dlss->ReleaseFrameGen();
+        ok = dlss->CreateFrameGen(cmdbuf, desc);
+        frame_gen_history = false;
+    }
+    if (ok && (!frame->generated_view || frame->generated_width != frame->width ||
+               frame->generated_height != frame->height || frame->generated_format != frame->format)) {
+        // GetRenderFrame waited for the frame's last use.
+        frame->generated_view.reset();
+        frame->generated = VideoCore::UniqueImage(device, instance.GetAllocator());
+        frame->generated.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = frame->format,
+            .extent = {frame->width, frame->height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                     vk::ImageUsageFlagBits::eTransferSrc,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        frame->generated_view = Check(device.createImageViewUnique({
+            .image = vk::Image(frame->generated),
+            .viewType = vk::ImageViewType::e2D,
+            .format = frame->format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        }));
+        frame->generated_width = frame->width;
+        frame->generated_height = frame->height;
+        frame->generated_format = frame->format;
+    }
+    if (ok) {
+        const auto barrier = [](vk::Image image, vk::ImageAspectFlags aspect, vk::ImageLayout from,
+                                vk::ImageLayout to) {
+            return vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                .oldLayout = from,
+                .newLayout = to,
+                .image = image,
+                .subresourceRange = {aspect, 0, 1, 0, 1},
+            };
+        };
+        constexpr auto general = vk::ImageLayout::eGeneral;
+        constexpr auto read = vk::ImageLayout::eShaderReadOnlyOptimal;
+        constexpr auto color = vk::ImageAspectFlagBits::eColor;
+        const auto depth_aspect = scene.depth.format == vk::Format::eD32SfloatS8Uint
+                                      ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil
+                                      : vk::ImageAspectFlags{vk::ImageAspectFlagBits::eDepth};
+        const std::array before{
+            barrier(frame->image, color, general, read),
+            barrier(scene.depth.image, depth_aspect, general, read),
+            barrier(scene.motion.image, color, general, read),
+            barrier(frame->generated, color, vk::ImageLayout::eUndefined, general),
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(before.size()),
+                                 .pImageMemoryBarriers = before.data()});
+        // Across a shot change there is nothing to show half way.
+        const bool cut = !frame_gen_history ||
+                         FrameGenCamera::Cut(scene.cameras[0], scene.cameras[1], scene.frame_ms);
+        static const bool scene_log = std::getenv("PS4RT_SCENE_LOG") != nullptr;
+        static bool last_cut = false;
+        if (scene_log && cut != std::exchange(last_cut, cut)) std::printf("Scene: cut %u\n", u32(cut));
+        ok = dlss->EvaluateFrameGen(
+            cmdbuf, {
+                        .picture = {frame->image, frame->image_view, frame->format, color, frame->width,
+                                    frame->height},
+                        .depth = scene.depth,
+                        .motion = scene.motion,
+                        .output = {vk::Image(frame->generated), *frame->generated_view, frame->format,
+                                   color, frame->width, frame->height},
+                        .now = scene.cameras[1],
+                        .before = scene.cameras[0],
+                        .near_plane = scene.near_plane,
+                        .far_plane = scene.far_plane,
+                        .vertical_fov = scene.vertical_fov,
+                        .jitter_x = scene.jitter[0],
+                        .jitter_y = scene.jitter[1],
+                        .depth_inverted = scene.depth_inverted,
+                        .reset = cut,
+                    });
+        const std::array after{
+            barrier(frame->image, color, read, general),
+            barrier(scene.depth.image, depth_aspect, read, general),
+            barrier(scene.motion.image, color, read, general),
+            barrier(frame->generated, color, general, general),
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(after.size()),
+                                 .pImageMemoryBarriers = after.data()});
+        frame->has_generated = ok && !cut;
+    }
+    frame_gen_history = ok;
+    if (!ok) {
+        frame_gen_failed = true;
+        std::printf("Frame generation: failed; off until it is switched on again\n");
     }
 }
 

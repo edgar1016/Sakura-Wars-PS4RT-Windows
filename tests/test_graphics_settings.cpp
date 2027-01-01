@@ -20,6 +20,11 @@ int main() {
                             "PS4RT_OBJECT_MOTION", "PS4RT_JITTER", "PS4RT_FSR_SHARPNESS",
                             "PS4RT_ANISOTROPY", "PS4RT_FRAMERATE", "PS4RT_GRAPHICS_PRESET",
                             "PS4RT_FULLSCREEN"}) unsetenv(key);
+    // Frame Generation: half the display's rate for the game, off when that is too slow.
+    assert(G::FrameGenLimit(240, 240, 240) == 112 && G::FrameGenLimit(240, 90, 90) == 90);
+    assert(G::FrameGenLimit(120, 120, 120) == 58 && G::FrameGenLimit(60, 240, 240) == 0);
+    assert(G::FrameGenLimit(120, 0, 60) == 60 && G::FrameGenLimit(100, 0, 60) == 0);
+    assert(G::FrameGenLimit(60, 0, 30) == 30);
     // This launch's Internal resolution (ps4rt_launch.py from the ini; fixed for the run).
     setenv("PS4RT_INTERNAL_RES", "1280x720", 1);
     auto& s = Get();
@@ -43,7 +48,7 @@ int main() {
     // Outputs only persist when larger than the internal resolution (same aspect): use 720p
     // (Resolutions index 1) so 1080p, 1440p and 4K outputs are all valid.
     s.render_resolution = 1;
-    for (int provider : {UpscalerOff, UpscalerFsr3, UpscalerFsr4}) {
+    for (int provider : {UpscalerOff, UpscalerFsr3, UpscalerFsr4, UpscalerDlss}) {
         for (int output : {1, 2, 3}) {
             const bool fsr_jitter = output == 2; // both saved states
             s.fsr_jitter = fsr_jitter;
@@ -63,10 +68,16 @@ int main() {
             assert(s.framerate == 60);
             assert(!s.object_motion && !s.fsr1 && !s.spatial_aa);
             assert(s.fsr_jitter == fsr_jitter);
-            assert(s.jitter == (provider != UpscalerOff && fsr_jitter));
+            // DLSS cannot anti-alias without jitter: it ignores the FSR choice.
+            assert(s.jitter == (provider == UpscalerDlss || (provider != UpscalerOff && fsr_jitter)));
             assert(s.rcas == (provider == UpscalerOff));
         }
     }
+    // DLSS missing: FSR 3.1 takes over with FSR's own jitter choice.
+    s.fsr_jitter = false;
+    SetSceneUpscaler(UpscalerDlss, false);
+    ConfigureDlssSupport(false, "not installed");
+    assert(s.upscaler == UpscalerFsr3 && !s.jitter && !s.dlss_supported && s.dlss_problem);
     setenv("PS4RT_UPSCALER", "off", 1);
     setenv("PS4RT_OUTPUT_RES", "1920x1080", 1);
     Load();
@@ -156,6 +167,14 @@ int main() {
     }
     unsetenv("PS4RT_LANGUAGE");
     unsetenv("PS4RT_LANGUAGE_CHOICES");
+    assert(!Get().frame_gen);
+    Get().frame_gen = true;
+    Save();
+    Get().frame_gen = false;
+    Load();
+    assert(Get().frame_gen);
+    Get().frame_gen = false;
+    Save();
     unlink(path);
     std::puts("PASS: native-scene settings persistence, native-port defaults, resolution choices and the pending game-language protocol");
 }

@@ -3,10 +3,21 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #ifndef _WIN32
 #include <sys/mman.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 #include "ps4rt_settings.h"
 
@@ -41,31 +52,64 @@ bool CodeMatches(std::span<const std::uint8_t> code) {
     return code.size() >= Loop.size() && std::equal(Loop.begin(), Loop.end(), code.begin());
 }
 
-bool Apply(std::uint8_t* settings, int fps, State& state) {
+bool Apply(std::uint8_t* settings, float fps, State& state) {
     const float current = ReadFloat(settings + Fps);
     const std::int32_t interval = ReadInt(settings + Interval);
-    if (settings[FixedStep] != 1 || (current != 30.0f && current != 60.0f) ||
+    if (settings[FixedStep] != 1 ||
+        (current != 30.0f && current != 60.0f && current != state.written) ||
         (interval != 1 && interval != 2))
         return false;
-    if (fps == 60) {
-        Write(settings, 60.0f, 1);
-        state.applied = 60;
+    if (fps > 30.0f) {
+        Write(settings, fps, 1);
+        state.applied = std::max(31, int(std::lround(fps)));
+        state.written = fps;
     } else if (state.applied != 30) {
         Write(settings, 30.0f, 2);
-        state.applied = 30;
+        state = {};
     }
     return true;
 }
 
+float Pacer::Next(float elapsed, int cap, float event_frame) {
+    constexpr float Longest = 1.0f / 30.01f; // above 30, which means "the game's own" to Apply
+    const float shortest = 1.0f / float(cap);
+    if (!(elapsed > 0.0f) || elapsed > 0.25f) { // a load or a pause is not game time
+        elapsed = period > 0.0f ? period : shortest;
+        debt = 0.0f;
+        step = elapsed;
+    }
+    elapsed = std::clamp(elapsed, 0.0f, 0.1f);
+    period = period > 0.0f ? period + (elapsed - period) * 0.15f : elapsed;
+    debt = std::clamp(debt + elapsed - step, -Longest, Longest);
+    float next = std::clamp(period + debt * 0.1f, shortest, Longest);
+    // The game turns some durations into frame counts at the current rate: no sudden changes.
+    if (pace > 0.0f) next = std::clamp(next, pace * 0.85f, pace * 1.15f);
+    next = pace = std::clamp(next, shortest, Longest);
+    if (event_frame >= 0.0f) {
+        const float left = (std::floor(event_frame) + 1.0f - event_frame) / 30.0f;
+        // As many steps as real frames until the event should be there: `debt` decides between
+        // two counts, so their mix keeps the speed.
+        const float count = std::round((left - debt) / period);
+        next = std::min(left / std::max(1.0f, count), Longest);
+    }
+    return step = next;
+}
+
+EventClock& Clock() {
+    static EventClock clock{};
+    return clock;
+}
+
 namespace {
-// The routine at DashCave: 1/30 (0x3d088889, the game's own 30 fps step), 0.5 (30 / 60) and
+// The routine at DashCave: 1/30 (0x3d088889, the game's own 30 fps step), 0.125 (the jump thrust
+// limit's factor: 0.03 x 0.125 is under one step at any rate up to 240) and
 // 30.0 (the game's own rate, read as "fps" by the Fps sites), then one entry per clamp site:
 // vmovss k(%rip), xmmD; vmulss off(base), xmmD, xmmD; ret; the jump thrust test at 0x50, the
-// event segment time at 0x70, the air attack's falling boost at 0xb0, vmovss 30.0(%rip), %xmm0
+// event segment time at 0x70, a fixed falling boost at 0xb0 (unused: see TimeCode), vmovss 30.0(%rip), %xmm0
 // for the event motion track at 0xc6, the side-step cap at 0xd0 and the fall speed caps at 0xe0
 // (see Sites).
 constexpr std::array<std::uint8_t, DashCaveSize> CaveCode = {
-    0x89, 0x88, 0x08, 0x3d, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0xf0, 0x41, 0x00, 0x00,
+    0x89, 0x88, 0x08, 0x3d, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0xf0, 0x41, 0x00, 0x00,
     0x00, 0x00, 0xc5, 0xfa, 0x10, 0x1d, 0xe8, 0xff, 0xff, 0xff, 0xc5, 0xe2, 0x59, 0x58,
     0x04, 0xc3, 0x00, 0x00, 0xc5, 0xfa, 0x10, 0x1d, 0xd8, 0xff, 0xff, 0xff, 0xc5, 0xe2,
     0x59, 0x58, 0x08, 0xc3, 0x00, 0x00, 0xc5, 0xfa, 0x10, 0x25, 0xc8, 0xff, 0xff, 0xff,
@@ -106,6 +150,32 @@ constexpr std::array<std::uint8_t, NodeCaveSize> NodeCode = {
     0x2e, 0x15, 0x20, 0x00, 0x00, 0x00, 0x73, 0x05, 0xc5, 0xfa, 0x11, 0x04, 0x24, 0xc5,
     0xfa, 0x10, 0x04, 0x24, 0xc5, 0xfa, 0x10, 0x4c, 0x24, 0x04, 0x48, 0x83, 0xc4, 0x20,
     0x5f, 0x31, 0xf6, 0x48, 0x8b, 0x07, 0xc3, 0x0f, 0x1f, 0x00, 0xec, 0x6f, 0x04, 0x3d};
+// The routines at TimeCave: 30.0, 1.0, 0.02 and 1.01, then
+// +0x10 (boost): vmovss 0x50(%r12), %xmm0 x 0x34(settings) (the step) x 30; vinsertps $0x1d; ret.
+// +0x40 (cutscene clock; xmm0 = the step, xmm1 = the event time): xmm0 x 30; above 1.01 frames
+// (the game fast-forwarding) returns as the original; else xmm0 = the new time, or the next whole
+// frame when it would be past it or within 0.02 of it; stores it in Clock() and sets `seen`;
+// xmm1 = 0, so the original vaddss %xmm1, %xmm0 after it yields the new time. rcx, xmm2 and xmm3
+// are overwritten before use on every path after the site; eax is live and kept.
+constexpr std::array<std::uint8_t, TimeCaveSize> TimeCode = {
+    0x00, 0x00, 0xf0, 0x41, 0x00, 0x00, 0x80, 0x3f, 0x0a, 0xd7, 0xa3, 0x3c, 0xae, 0x47,
+    0x81, 0x3f, 0xc4, 0xc1, 0x7a, 0x10, 0x44, 0x24, 0x50, 0x50, 0x48, 0x8b, 0x05, 0xb1,
+    0x16, 0x88, 0x01, 0xc5, 0xfa, 0x59, 0x40, 0x34, 0x58, 0xc5, 0xfa, 0x59, 0x05, 0xd3,
+    0xff, 0xff, 0xff, 0xc4, 0xe3, 0x79, 0x21, 0xc0, 0x1d, 0xc3, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc5, 0xfa, 0x59, 0x05, 0xb8, 0xff,
+    0xff, 0xff, 0xc5, 0xfa, 0x10, 0x15, 0xbc, 0xff, 0xff, 0xff, 0xc5, 0xf8, 0x2e, 0xd0,
+    0x72, 0x3d, 0xc5, 0xfa, 0x58, 0xc1, 0xc4, 0xe3, 0x71, 0x0a, 0xd1, 0x09, 0xc5, 0xea,
+    0x58, 0x15, 0x9c, 0xff, 0xff, 0xff, 0xc5, 0xea, 0x5c, 0x1d, 0x98, 0xff, 0xff, 0xff,
+    0xc5, 0xf8, 0x2e, 0xc3, 0x72, 0x04, 0xc5, 0xf8, 0x28, 0xc2, 0x48, 0xb9, 0x88, 0x77,
+    0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xc5, 0xfa, 0x11, 0x01, 0xc7, 0x41, 0x04, 0x01,
+    0x00, 0x00, 0x00, 0xc5, 0xf0, 0x57, 0xc9, 0xc3};
+constexpr std::uintptr_t ClockAddress = 0x7c; // the host address in movabs, %rcx
+std::array<std::uint8_t, TimeCaveSize> TimeRoutine() {
+    auto code = TimeCode;
+    const auto clock = reinterpret_cast<std::uint64_t>(&Clock());
+    std::memcpy(code.data() + ClockAddress, &clock, 8);
+    return code;
+}
 enum class Kind { Call, Lea, Load, Jump, Fps };
 struct Site {
     std::uintptr_t offset;
@@ -115,7 +185,7 @@ struct Site {
     std::uintptr_t entry; // in the routine (Call, Jump)
     std::uintptr_t routine = DashCave;
 };
-constexpr std::array<Site, 22> Sites = {{
+constexpr std::array<Site, 23> Sites = {{
     {0x9d9978, 5, {0xc5, 0xea, 0x59, 0x58, 0x04}, Kind::Call, 0x10}, // vmulss 4(%rax), %xmm2, %xmm3
     {0x9d99a0, 5, {0xc5, 0xea, 0x59, 0x58, 0x08}, Kind::Call, 0x20}, // vmulss 8(%rax), %xmm2, %xmm3
     {0x9d9ae5, 6, {0xc4, 0xc1, 0x6a, 0x59, 0x67, 0x04}, Kind::Call, 0x30}, // vmulss 4(%r15), %xmm2, %xmm4
@@ -139,8 +209,8 @@ constexpr std::array<Site, 22> Sites = {{
     // Jump thrust (0x9d50fa): applied while the jump timer (counted up by the step) exceeds
     // 0.03, just under one 30 fps update, so at 60 the first update of each timer run is
     // skipped. vucomiss (%rax), %xmm0; jbe 0x9d528b becomes a jump to the routine, which
-    // compares against the limit x 0.5 and continues at 0x9d528b or 0x9d510a. xmm1 is dead
-    // on both paths (reloaded at 0x9d5115 and 0x9d5294). The rates above 30 are 60 only.
+    // compares against the limit x 0.125 and continues at 0x9d528b or 0x9d510a. xmm1 is dead
+    // on both paths (reloaded at 0x9d5115 and 0x9d5294).
     {0x9d5100, 10, {0xc5, 0xf8, 0x2e, 0x00, 0x0f, 0x86, 0x81, 0x01, 0x00, 0x00}, Kind::Jump, 0x50},
     // Event track tree update (0x1d9620): it runs only the nodes of the segment holding the
     // event time (start <= t <= end, both passes). Segments are cut at whole 1/30 s frames, one
@@ -160,8 +230,8 @@ constexpr std::array<Site, 22> Sites = {{
     // At 30 the fall is -6.67 + 4.25 per update; at 60 it is -3.33 + 4.25, so the character
     // rises and the spin, which lasts until landing, keeps going. vinsertps $0x1d, 0x50(%r12),
     // %xmm0, %xmm0 (lane 1 = the boost, other lanes zero; the vaddps after it adds it) becomes
-    // a call to the routine at 0xb0, which builds the same vector with the boost x 0.5.
-    {0x9dc827, 8, {0xc4, 0xc3, 0x79, 0x21, 0x44, 0x24, 0x50, 0x1d}, Kind::Call, 0xb0},
+    // a call to TimeCave's boost, which builds the same vector with the boost x 30 x step.
+    {0x9dc827, 8, {0xc4, 0xc3, 0x79, 0x21, 0x44, 0x24, 0x50, 0x1d}, Kind::Call, 0x10, TimeCave},
     // Side-step (0x9d7630, step kept in xmm3): speed += step x accel (correct), then the speed
     // is capped at step x Step+0x18, the ground dash cap's defect: at 60 the dodge's top speed
     // and distance are half. vmulss 0x18(%rdx), %xmm3, %xmm2 calls the routine at 0xd0, which
@@ -214,6 +284,9 @@ constexpr std::array<Site, 22> Sites = {{
     {0x224c38, 7, {0x48, 0x8b, 0x05, 0x91, 0xf4, 0xa7, 0x02}, Kind::Fps, 0},
     {0x224c97, 7, {0x48, 0x8b, 0x05, 0x32, 0xf4, 0xa7, 0x02}, Kind::Fps, 0},
     {0x2252d6, 5, {0xc5, 0xfa, 0x10, 0x40, 0x1c}, Kind::Call, 0xc6},
+    // Cutscene clock (0x1cda70): event time += step x 30. vmulss [30.0](%rip), %xmm0, %xmm0 calls
+    // TimeCave's clock routine; the vaddss %xmm1, %xmm0 after it adds the 0 it leaves in xmm1.
+    {0x1cde86, 8, {0xc5, 0xfa, 0x59, 0x05, 0xf6, 0x4d, 0xf6, 0x00}, Kind::Call, 0x40, TimeCave},
 }};
 constexpr std::uintptr_t PageSize = 0x1000;
 
@@ -255,8 +328,10 @@ bool Holds(const std::uint8_t* image, const Site& site, const std::array<std::ui
 
 bool Protect(std::uint8_t* page, std::size_t size, bool writable) {
 #ifdef _WIN32
-    (void)page, (void)size, (void)writable;
-    return false;
+    // Stays executable: other threads may be running code in the page.
+    DWORD previous = 0;
+    return VirtualProtect(page, size, writable ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ,
+                          &previous) != 0;
 #else
     return mprotect(page, size, PROT_READ | PROT_EXEC | (writable ? PROT_WRITE : 0)) == 0;
 #endif
@@ -297,7 +372,8 @@ DashFix DashFixState(const std::uint8_t* image) {
     const bool routine =
         std::memcmp(image + DashCave, CaveCode.data(), CaveCode.size()) == 0 &&
         std::memcmp(image + MotionCave, MotionCode.data(), MotionCode.size()) == 0 &&
-        std::memcmp(image + NodeCave, NodeCode.data(), NodeCode.size()) == 0;
+        std::memcmp(image + NodeCave, NodeCode.data(), NodeCode.size()) == 0 &&
+        std::memcmp(image + TimeCave, TimeRoutine().data(), TimeCaveSize) == 0;
     if (fixed && routine) return DashFix::Fixed;
     if (original) return DashFix::Original;
     return DashFix::Unknown;
@@ -316,20 +392,25 @@ bool SetDashFix(std::uint8_t* image, bool on) {
     const bool motion =
         std::memcmp(image + MotionCave, MotionCode.data(), MotionCode.size()) == 0;
     const bool node = std::memcmp(image + NodeCave, NodeCode.data(), NodeCode.size()) == 0;
+    const auto time_code = TimeRoutine();
+    const bool time = std::memcmp(image + TimeCave, time_code.data(), time_code.size()) == 0;
     if (on && ((!routine && !zero(DashCave, DashCaveSize)) ||
                (!motion && !zero(MotionCave, MotionCaveSize)) ||
-               (!node && !zero(NodeCave, NodeCaveSize))))
+               (!node && !zero(NodeCave, NodeCaveSize)) ||
+               (!time && !zero(TimeCave, TimeCaveSize))))
         return false;
     // The routines share the code segment's last page.
     static_assert((DashCave & ~(PageSize - 1)) == (MotionCave & ~(PageSize - 1)));
     static_assert((DashCave & ~(PageSize - 1)) == (NodeCave & ~(PageSize - 1)));
+    static_assert((DashCave & ~(PageSize - 1)) == (TimeCave & ~(PageSize - 1)));
     static_assert(MotionCave + MotionCaveSize <= NodeCave && NodeCave + NodeCaveSize <= DashCave);
     auto* cave_page = image + (DashCave & ~(PageSize - 1));
-    if (on && (!routine || !motion || !node)) {
+    if (on && (!routine || !motion || !node || !time)) {
         if (!Protect(cave_page, PageSize, true)) return false;
         if (!routine) std::memcpy(image + DashCave, CaveCode.data(), CaveCode.size());
         if (!motion) std::memcpy(image + MotionCave, MotionCode.data(), MotionCode.size());
         if (!node) std::memcpy(image + NodeCave, NodeCode.data(), NodeCode.size());
+        if (!time) std::memcpy(image + TimeCave, time_code.data(), time_code.size());
         Protect(cave_page, PageSize, false);
     }
     bool ok = true;
@@ -351,8 +432,8 @@ void OnFlip(std::uintptr_t image_base, std::uintptr_t image_size) {
             !Sakura::CodeMatches({reinterpret_cast<const std::uint8_t*>(image_base + Sakura::LoopCode),
                                   0x2c}))
             return false;
-        s.framerate_max = 60;
-        std::printf("Framerate: game frame rate hook available (30, 60)\n");
+        s.framerate_max = 240;
+        std::printf("Framerate: game frame rate hook available (30, 60, variable to 90, 120 or 240)\n");
         return true;
     }();
     if (!sakura) return;
@@ -360,7 +441,30 @@ void OnFlip(std::uintptr_t image_base, std::uintptr_t image_size) {
     std::memcpy(&object, reinterpret_cast<const void*>(image_base + Sakura::SettingsSlot), 8);
     if (object < 0x100000 || object % 8) return; // not set up yet
     static Sakura::State state;
-    const int fps = std::min(s.framerate.load(), s.framerate_max.load());
+    const int selected = std::min(s.framerate.load(), s.framerate_max.load());
+    const bool variable = selected > 60;
+    static Sakura::Pacer pacer;
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const float elapsed = std::chrono::duration<float>(now - last).count();
+    last = now;
+    auto& clock = Sakura::Clock();
+    const bool event = clock.seen != 0;
+    clock.seen = 0;
+    const float fps =
+        variable ? 1.0f / pacer.Next(elapsed, selected, event ? clock.frame : -1.0f) : float(selected);
+    s.variable_cap = variable ? selected : 0;
+    if (variable && std::getenv("PS4RT_PACE_LOG")) {
+        static int frames = 0;
+        static double real = 0, game = 0;
+        static int events = 0;
+        real += elapsed, game += 1.0 / fps, events += event;
+        if (++frames == 300) {
+            std::printf("Pace: %.1f fps, game speed %.3f, %d/300 cutscene frames, event time %.3f\n",
+                        frames / real, game / real, events, clock.frame);
+            frames = events = 0, real = game = 0;
+        }
+    }
     static bool reported = false;
     const bool applied = Sakura::Apply(reinterpret_cast<std::uint8_t*>(object), fps, state);
     if (!applied && !reported) {
@@ -369,15 +473,15 @@ void OnFlip(std::uintptr_t image_base, std::uintptr_t image_size) {
     }
     // Dash, jump, fall, side-step, cut-in, event track and air attack fix only while the hook has
     // the game above 30; changed only when that does.
-    static int dash = 30;
-    const int want = state.applied;
+    static bool dash = false;
+    const bool want = state.applied > 30;
     if (want != dash) {
         dash = want;
         auto* image = reinterpret_cast<std::uint8_t*>(image_base);
         const bool ok = image_size > Sakura::DashCave + Sakura::DashCaveSize &&
-                        Sakura::SetDashFix(image, want > 30);
+                        Sakura::SetDashFix(image, want);
         std::printf("Framerate: dash, jump, fall, side-step, cut-in, event track, motion key, clip end, upper-body layer, event motion and air attack fix %s\n",
-                    !ok ? "not applied (unexpected code bytes)" : want > 30 ? "on" : "off");
+                    !ok ? "not applied (unexpected code bytes)" : want ? "on" : "off");
     }
 }
 

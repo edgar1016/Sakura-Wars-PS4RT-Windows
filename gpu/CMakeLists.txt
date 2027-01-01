@@ -175,7 +175,7 @@ target_compile_definitions(ps4rtgpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     PS4RT_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 set_source_files_properties(shim/ps4rt_overlay.cpp PROPERTIES
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf)
-target_include_directories(ps4rtgpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
+target_include_directories(ps4rtgpu PRIVATE . shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
 target_compile_definitions(ps4rtgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(ps4rtgpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against ps4rt-probe.
@@ -262,6 +262,14 @@ add_executable(framerate-test EXCLUDE_FROM_ALL ../tests/test_framerate.cpp shim/
 target_include_directories(framerate-test PRIVATE shim)
 target_compile_options(framerate-test PRIVATE -UNDEBUG)
 add_test(NAME framerate COMMAND framerate-test)
+add_executable(effects-test EXCLUDE_FROM_ALL ../tests/test_effects.cpp shim/ps4rt_effects.cpp shim/ps4rt_settings.cpp)
+target_include_directories(effects-test PRIVATE shim)
+target_compile_options(effects-test PRIVATE -UNDEBUG)
+add_test(NAME effects COMMAND effects-test)
+add_executable(frame-gen-pacing-test EXCLUDE_FROM_ALL ../tests/test_frame_gen_pacing.cpp)
+target_include_directories(frame-gen-pacing-test PRIVATE shadps4)
+target_compile_options(frame-gen-pacing-test PRIVATE -UNDEBUG)
+add_test(NAME frame-gen-pacing COMMAND frame-gen-pacing-test)
 
 set_source_files_properties(../tests/test_display_sample_gpu.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
