@@ -53,7 +53,7 @@ Settings this build actually exposes:
 
 - Output: 1920×1080, 2560×1440, or 3840×2160.
 - Windowed, borderless, or fullscreen.
-- Original image, FSR 3.1, FSR 4, or DLSS. FSR 4 falls back to FSR 3.1 if the card cannot run it. DLSS needs [extra files](#dlss).
+- Original image, FSR 3.1, FSR 4, or DLSS. FSR 4 falls back to FSR 3.1 if the card cannot run it. DLSS needs [two files from NVIDIA](#dlss).
 - Native outlines or outlines off.
 - 30 or 60 frames per second, or a variable rate up to 90, 120 or 240 (made for VRR displays).
 - Anisotropic filtering, applied on the next start.
@@ -67,19 +67,15 @@ The Effects tab of the overlay sets the game's effects one by one. "Original" ke
 
 ## DLSS
 
-DLSS, DLAA and Frame Generation need a GeForce RTX card (RTX 40 series or newer for Frame Generation) and three files beside `bin/ps4rt.exe`:
+DLSS, DLAA and Frame Generation need a GeForce RTX card (RTX 40 series or newer for Frame Generation) and two files from NVIDIA, which are not in the download:
 
-- `ps4rt_dlss.dll`, the bridge between this runtime and DLSS
-- `nvngx_dlss.dll` and `nvngx_dlssg.dll`, from NVIDIA
+1. Download [nvngx_dlss.dll](https://github.com/NVIDIA/DLSS/raw/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll), and [nvngx_dlssg.dll](https://github.com/NVIDIA/DLSS/raw/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssg.dll) for Frame Generation, from NVIDIA's own repository. Tested with version 310.9.16. They are under [NVIDIA's licence](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt).
+2. Put them in the `bin` folder, beside `ps4rt.exe`.
+3. Start the game, press Insert and choose DLSS as the upscaler. Internal resolution "Native" gives DLAA.
 
-They are not in the download or in this repository, because they contain NVIDIA code under NVIDIA's own licence. Without them everything else works, and the overlay does not offer DLSS. To make them, from a checkout of this repository:
+Without them everything else works, and the game uses FSR 3.1 when DLSS is chosen in the launcher.
 
-1. Install the Visual Studio C++ build tools, and the Vulkan headers.
-2. Get NVIDIA's SDK: `git clone https://github.com/NVIDIA/DLSS out/dlss-sdk`. Its licence is `LICENSE.txt` in that folder.
-3. Run `powershell -ExecutionPolicy Bypass -File gpu/dlss_bridge/build.ps1 -VulkanInclude <folder that holds vulkan/vulkan.h>`.
-4. Copy the three DLLs from `out/dlss` into `bin`.
-
-Use a bridge built from the same version as `ps4rt.exe`. Then choose DLSS in the overlay (Insert). Internal resolution "Native" gives DLAA.
+`bin/ps4rt_dlss.dll`, which connects the game to DLSS, is in the download but not in this repository. It is built from `gpu/dlss_bridge` and contains NVIDIA's NGX library, under NVIDIA's licence (`bin/ps4rt_dlss-NVIDIA-LICENSE.txt`). Use the one that came with your `ps4rt.exe`. To build it: the Visual Studio C++ build tools, `git clone https://github.com/NVIDIA/DLSS out/dlss-sdk`, then `powershell -ExecutionPolicy Bypass -File gpu/dlss_bridge/build.ps1 -VulkanInclude <folder that holds vulkan/vulkan.h>`.
 
 ## Picture and music
 

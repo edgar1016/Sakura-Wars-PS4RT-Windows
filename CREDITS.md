@@ -19,6 +19,7 @@ This is an unofficial Windows port. It does not replace, and is not endorsed by,
 ## Libraries in the Windows build
 
 - [AMD FidelityFX Super Resolution](https://gpuopen.com/fidelityfx-super-resolution/). The FSR4 v07 model assets shipped beside the runtime carry their own notice, `fsr4_shaders/LICENSE-FSR4-v07.txt`. That notice identifies them as MIT, copyright 2025 Advanced Micro Devices, Inc., taken from revision `01446e6a74888bf349652fcf2cbf5f642d30c2bf` of `WinLinux1028/FidelityFX-SDK_WithFSR4`, through the Q2RTX shader build. The notice stays with the files.
+- [NVIDIA DLSS](https://github.com/NVIDIA/DLSS). The downloadable build includes `bin/ps4rt_dlss.dll`, which contains NVIDIA's NGX library under NVIDIA's own licence, beside it. This software contains source code provided by NVIDIA Corporation. NVIDIA's own DLSS DLLs are not included.
 - SDL3. Its license stays with the binary.
 - FFmpeg and the codecs linked into this build. `libx264` and `libx265` are GPL-2. Their presence means this build is not an LGPL-only FFmpeg. That is compatible with GPL-2.0-or-later. It is not compatible with a claim that the media libraries are LGPL only.
 - Crypto++, zlib, Zydis, ImGui. Each keeps its notice.
