@@ -67,6 +67,15 @@ This build includes the v1.1 graphics presets. In game, Insert opens the overlay
 
 The Effects tab of the overlay sets the game's effects one by one. "Original" keeps what the game and the preset chose. Three of them are about menus and text: "Text" draws dialogue and subtitles for the output resolution, "Menu background blur" removes the blur behind the pause menu, and "Depth of field" can be turned off for a higher frame rate (half resolution gains little).
 
+## HDR
+
+With HDR on in Windows, SDR games are shown brighter near black, which makes noise in dark videos visible, most of all on OLED screens. "HDR output" in the overlay (shown while HDR is on in Windows) sends the picture as HDR with the dark tones of SDR. The game itself is not made in HDR: this is its SDR picture, shown correctly.
+
+- HDR brightness: how bright white is. "Same as Windows" follows "SDR content brightness" in the HDR settings of Windows.
+- HDR highlights: raises the brightest parts above white. White text and menus get brighter too.
+
+Screenshots taken with Windows tools can look too bright while it is on.
+
 ## Ultrawide
 
 "Keep menus at 16:9" in the overlay shows the title screen, menus and 2D pictures in their original shape, with black sides, instead of stretching some of them. The 3D game still fills the screen.
