@@ -1,17 +1,14 @@
 # Sakura-Wars-PS4RT-Windows
 
-> **This is a fork** of [DiamondDogz/Sakura-Wars-PS4RT-Windows](https://github.com/DiamondDogz/Sakura-Wars-PS4RT-Windows) (windows-1.2.1). The branch `dlss-framegen` adds the options below. Download: [windows-1.2.1-dlss.2](https://github.com/edgar1016/Sakura-Wars-PS4RT-Windows/releases/tag/windows-1.2.1-dlss.2). The rest of this page is the original project's.
+> **This is a fork** of [DiamondDogz/Sakura-Wars-PS4RT-Windows](https://github.com/DiamondDogz/Sakura-Wars-PS4RT-Windows) (windows-1.2.1). The branch `dlss-framegen` adds the options below. Download: [windows-1.2.1-dlss.3](https://github.com/edgar1016/Sakura-Wars-PS4RT-Windows/releases/tag/windows-1.2.1-dlss.3). The rest of this page is the original project's.
 >
 > - **Variable frame rate (VRR)** up to 90, 120 or 240 FPS, at normal game speed.
 > - **DLSS / DLAA** and **DLSS Frame Generation** on GeForce RTX cards. They need two files that you download from NVIDIA: see [INSTALL.md](INSTALL.md#dlss).
 > - **Effects tab** in the in-game menu: reflections, ambient occlusion, depth of field, motion blur, bloom and more, each on its own.
 > - **Cutscene fix**: DLSS, FSR and TAA now stay on in cutscenes. Before, they dropped out there and edges turned jagged.
 > - **Launcher fix**: pressing Play keeps the settings made in the in-game menu.
->
-> Newer than that download, so far only in this branch:
->
 > - **Skip intro**: straight to the title screen, without the autosave notice, logos and opening movie.
-> - **Ultrawide**: keep menus and 2D screens at 16:9, and add your own pictures beside the title screen ([INSTALL.md](INSTALL.md#ultrawide)).
+> - **Ultrawide**: keep menus and 2D screens at 16:9, and pictures beside the title screen ([INSTALL.md](INSTALL.md#ultrawide)).
 > - **Sharp text** for dialogue and subtitles above 1080p, **no blur behind the pause menu**, and **half-resolution depth of field**, all in the Effects tab.
 > - **Faster start with DLC**: installed DLC is no longer extracted again on every Play.
 
