@@ -88,6 +88,22 @@ class LauncherSettings(unittest.TestCase):
         self.assertIn("output_res=3840x2160\n", text)
         self.assertIn("display_mode=windowed\n", text)
 
+    @unittest.skipUnless(sys.platform == "win32", "the console is Windows' cmd")
+    def test_console_closes_with_the_game_and_stays_after_an_error(self):
+        # The script Play writes, run with a stand-in for the game; Enter answers the pause.
+        import subprocess
+        text = self.play()
+        command = next(line for line in text.splitlines() if line.startswith('"'))
+        stand_in, bat = self.root / "stand_in.py", self.root / "run.bat"
+        for code, stays in ((0, False), (21, True), (-1073741819, True)):
+            stand_in.write_text(f"import os; os._exit({code})")
+            bat.write_text(text.replace(command, f'"{sys.executable}" "{stand_in}"'))
+            done = subprocess.run(["cmd.exe", "/c", str(bat)], input="\r\n", text=True,
+                                  capture_output=True, timeout=20)
+            self.assertEqual("Fin. Code" in done.stdout, stays, done.stdout)
+            if stays:
+                self.assertIn(str(code), done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

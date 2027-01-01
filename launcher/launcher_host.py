@@ -283,13 +283,16 @@ def launch(state):
     flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
     bat = ROOT / "lancer-jeu.bat"
     quoted = " ".join('"' + str(part).replace('"', '""') + '"' for part in command)
+    # The console closes with the game; after an error it stays, to be read.
     bat.write_text(
         "@echo off\r\n"
         "cd /d \"%~dp0\"\r\n"
         "echo Kagekidan\r\n"
         f"{quoted}\r\n"
+        "set code=%ERRORLEVEL%\r\n"
+        "if \"%code%\"==\"0\" exit 0\r\n"
         "echo.\r\n"
-        "echo Fin. Code %ERRORLEVEL%\r\n"
+        "echo Fin. Code %code%\r\n"
         "pause\r\n",
         encoding="ascii",
         errors="replace",

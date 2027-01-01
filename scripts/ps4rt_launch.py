@@ -23,11 +23,13 @@ from player_setup import (TITLE_ID, TARGET_VERSION, BASE_VERSION, DLC_INSTALLED_
 from patch_assembly import incomplete_marker
 
 ROOT = Path(__file__).resolve().parent.parent
+# exec does not replace a process on Windows: it starts another one and ends with code 0.
+WINDOWS = os.name == 'nt'
 TITLE_ID_PATTERN = re.compile(r'CUSA\d{5}\Z')
 
 
 def quote_command(args) -> str:
-    if os.name == 'nt':
+    if WINDOWS:
         return subprocess.list2cmdline([str(part) for part in args])
     return shlex.join([str(part) for part in args])
 
@@ -265,7 +267,7 @@ def _select_game_folder(explicit: Path | None, remembered: Path) -> Path:
     Explicit --game always wins, even if a different valid folder was saved.
     Invalid, moved, or missing folders fail with an actionable first-run hint.
     """
-    if os.name == 'nt':
+    if WINDOWS:
         hint = ('First launch:\n'
                 '  Open Kagekidan.exe and choose the extracted CUSA16429 folder.')
     else:
@@ -330,6 +332,9 @@ def _restart_after_setup(args, game: Path, *, include_dlc_pkgs: bool, stage: str
     if args.output_resolution is not None:
         command += ['--output-resolution', args.output_resolution]
     print(f'Sakura Wars: {stage}. Restarting clean game launcher...', flush=True)
+    if WINDOWS:
+        # Stay until it ends, so that the console sees the real exit code.
+        sys.exit(subprocess.run(command, check=False).returncode)
     os.execv(sys.executable, command)
 
 
@@ -365,7 +370,7 @@ def main(argv=None) -> int:
                         help='Override the saved graphics setting for this launch')
     parser.add_argument('--output-resolution', choices=('1080', '1440', '4k'))
     args = parser.parse_args(argv)
-    if os.name == 'nt':
+    if WINDOWS:
         print('Kagekidan: demarrage.', flush=True)
     remembered = ROOT / 'out' / TITLE_ID / 'game-folder.txt'
     original_game = _select_game_folder(args.game, remembered)
@@ -488,7 +493,7 @@ def main(argv=None) -> int:
                '--timeout', '0']
     for label, root in sorted(addons.items()):
         command += ['--addcont', f'{label}={root}']
-    if os.name == 'nt':
+    if WINDOWS:
         # Replacing this process would close the console and take the game with it.
         return subprocess.run(command, env=env, cwd=str(ROOT), check=False).returncode
     os.execve(str(runtime), command, env)

@@ -26,6 +26,24 @@ class FreshLaunchTests(unittest.TestCase):
         (self.game / "sce_sys/param.sfo").write_bytes(b"mock SFO")
         (self.root / "bin").mkdir()
         (self.root / "bin/ps4rt").write_bytes(b"mock executable")
+        # The exec path; Windows runs children instead (test_windows_restart_...).
+        windows = patch.object(launch, "WINDOWS", False)
+        windows.start()
+        self.addCleanup(windows.stop)
+
+    def test_windows_restart_waits_and_keeps_the_exit_code(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(dlc=None, dlc_pkg=[], pkg_tool=None, no_dialogs=True,
+                               upscaler=None, output_resolution=None)
+        with patch.object(launch, "WINDOWS", True), \
+                patch.object(launch.os, "execv") as execv, \
+                patch.object(launch.subprocess, "run",
+                             return_value=SimpleNamespace(returncode=7)) as run, \
+                self.assertRaises(SystemExit) as ended:
+            launch._restart_after_setup(args, self.game, include_dlc_pkgs=True, stage="test")
+        self.assertEqual(ended.exception.code, 7)
+        run.assert_called_once()
+        execv.assert_not_called()
 
     def _mocks(self, version: str):
         """Patch game-dependent work, retaining real CLI branching."""
@@ -151,7 +169,7 @@ class FreshLaunchTests(unittest.TestCase):
             with self.assertRaises(ProcessReplaced):
                 launch.main(["--game", str(self.game)])
         runtime, argv, env = execve.call_args.args
-        self.assertTrue(runtime.endswith("/bin/ps4rt"))
+        self.assertEqual(Path(runtime).parts[-2:], ("bin", "ps4rt"))
         command = shlex.split(env["PS4RT_RESTART_COMMAND"])
         self.assertEqual(command[:2],
                          [sys.executable, str(Path(launch.__file__).resolve())])
