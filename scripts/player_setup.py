@@ -336,11 +336,30 @@ def resolve_game(root: Path, game: Path, *,
     return game
 
 
+def _installed_dlc(pkg: Path, destination: Path) -> str | None:
+    """The label of a DLC PKG that is already installed, from the content ID in its header.
+
+    Installing renames a finished folder into place, so an existing one is complete.
+    None (unknown header, other title, not installed): the PKG goes through the full checks.
+    """
+    with pkg.open("rb") as stream:
+        header = stream.read(0x64)
+    if header[:4] != b"\x7fCNT":
+        return None
+    content_id = header[0x40:0x64].decode("ascii", "replace")
+    if not re.fullmatch(rf"[A-Za-z0-9]{{6}}-{TITLE_ID}_[0-9]{{2}}-[A-Za-z0-9]{{16}}", content_id):
+        return None
+    label = content_id[-16:]
+    return label if (destination / label / "sce_sys/param.sfo").is_file() else None
+
+
 def install_dlc(root: Path, pkgs: list[Path], *, pkg_tool: str | None = None,
                 show_window: bool = True) -> list[str]:
     """Validate and install player DLC with the same native progress UI as updates.
 
     Stage count is three per PKG: extracted, validated, and installed/skipped.
+    The launcher passes the same PKGs on every start: installed ones are skipped
+    without extracting them, and the window only opens when one is left.
     Existing DLC and source PKGs remain untouched. Earlier successful DLC are
     preserved if a later selected PKG fails.
     """
@@ -349,6 +368,14 @@ def install_dlc(root: Path, pkgs: list[Path], *, pkg_tool: str | None = None,
     installed = []
     for pkg in pkgs:
         _validate_pkg(pkg)
+    remaining = []
+    for pkg in pkgs:
+        label = _installed_dlc(pkg, destination)
+        if label:
+            print(f"DLC {label} already installed; unchanged.", flush=True)
+        else:
+            remaining.append(pkg)
+    pkgs = remaining
     if not pkgs:
         return []
     player.mkdir(parents=True, exist_ok=True)
