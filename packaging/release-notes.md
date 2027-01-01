@@ -1,13 +1,23 @@
-Windows port of Sakura Wars PS4RT v1.2 (HekamiAeon, `b45cfaa`), with the Kagekidan launcher. Unofficial, not affiliated with SEGA. The game is not included.
+Fork of [DiamondDogz's Windows port](https://github.com/DiamondDogz/Sakura-Wars-PS4RT-Windows) 1.2.1 of [Sakura Wars PS4RT](https://github.com/HekamiAeon/Sakura-Wars-PS4RT), with the Kagekidan launcher. Unofficial, not affiliated with SEGA. The game is not included.
 
-New in 1.2.1, with [Crowbar](https://github.com/DiamondDogz/crowbar):
-- **F12 screenshots go to the game's Captures** in Crowbar (outside Crowbar, `gpu/screenshots/` as before).
-- **Screenshot on every trophy**: with Crowbar's setting on, the runtime saves the game image alone, without overlays, when a trophy unlocks; it shows on that trophy in Crowbar (crowbar-sdk 1.6).
+**New**
+- **Variable frame rate (VRR)**: up to 90, 120 or 240 FPS at normal game speed, next to the original 30 and 60.
+- **DLSS and DLAA** for GeForce RTX cards, and **DLSS Frame Generation** (experimental) for cards that support it. **These need three extra files that are not in this zip**, because they contain NVIDIA code: see "DLSS" in `INSTALL.md`.
+- **Effects tab** in the in-game menu (Insert): 14 effects set one by one, such as reflection resolution, ambient occlusion, depth of field, motion blur and bloom.
+- More output sizes and the new frame rates in the launcher.
 
-Everything from 1.2: trophies recorded by the game (Achievements tab, overlay notification), Game language option, internal resolutions and experimental ultrawide, FSR 1 and FSR fixes, and with Crowbar the Guide pause, a clean Quit and the trophy test profile.
+**Fixed**
+- Cutscenes: DLSS, FSR and TAA switched themselves off there, which left jagged edges. They now stay on. Checked in the game with DLSS; FSR and TAA share the same fix but were not checked in cutscenes.
+- The launcher no longer overwrites settings made in the in-game menu.
 
-Keep your progress: saves, trophies and settings are in `out/CUSA16429/` of the previous version's folder; Crowbar carries them over on update.
+**Good to know**
+- Tested on one PC: Windows 11, GeForce RTX 5080, Ryzen 7 9800X3D, 5120x1440 at 240 Hz. AMD and Intel cards are not tested.
+- Not every battle and area has been played at high frame rates. If something misbehaves, set the frame rate to 30 or 60.
+- With Frame Generation, moving characters can show faint smears.
+- Depth of field is expensive at high resolutions. Turning it off in the Effects tab gives a large boost.
 
-Version 1.2.1 : avec Crowbar, les captures F12 vont dans les Captures du jeu, et le runtime enregistre l’image du jeu à chaque trophée quand le réglage « Capture à chaque trophée » est activé.
+**Install**: unzip and open `Kagekidan.exe` (details in `INSTALL.md`). Coming from an older version, copy its `out/CUSA16429/` folder to keep saves, trophies and settings.
+
+Source: branch `dlss-framegen`, at this release's tag.
 
 SHA-256 of `Kagekidan-windows-@VERSION@.zip`: `@SHA256@`

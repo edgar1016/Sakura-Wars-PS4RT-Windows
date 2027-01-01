@@ -1,5 +1,13 @@
 # Sakura-Wars-PS4RT-Windows
 
+> **This is a fork** of [DiamondDogz/Sakura-Wars-PS4RT-Windows](https://github.com/DiamondDogz/Sakura-Wars-PS4RT-Windows) (windows-1.2.1). The branch `dlss-framegen` adds the options below. Download: [windows-1.2.1-dlss.1](https://github.com/edgar1016/Sakura-Wars-PS4RT-Windows/releases/tag/windows-1.2.1-dlss.1). The rest of this page is the original project's.
+>
+> - **Variable frame rate (VRR)** up to 90, 120 or 240 FPS, at normal game speed.
+> - **DLSS / DLAA** and **DLSS Frame Generation** on GeForce RTX cards. They need extra files that are not in the download: see [INSTALL.md](INSTALL.md#dlss).
+> - **Effects tab** in the in-game menu: reflections, ambient occlusion, depth of field, motion blur, bloom and more, each on its own.
+> - **Cutscene fix**: DLSS, FSR and TAA now stay on in cutscenes. Before, they dropped out there and edges turned jagged.
+> - **Launcher fix**: pressing Play keeps the settings made in the in-game menu.
+
 Windows port of [Sakura-Wars-PS4RT](https://github.com/HekamiAeon/Sakura-Wars-PS4RT), built from tag **v1.2**, commit `b45cfaa`, with the Windows changes it needs. The branch `windows` is the default branch.
 
 Published by [DiamondDogz](https://github.com/DiamondDogz). The launcher is `Kagekidan.exe`.

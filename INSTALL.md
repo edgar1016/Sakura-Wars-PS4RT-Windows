@@ -53,15 +53,33 @@ Settings this build actually exposes:
 
 - Output: 1920×1080, 2560×1440, or 3840×2160.
 - Windowed, borderless, or fullscreen.
-- Original image, FSR 3.1, or FSR 4. FSR 4 falls back to FSR 3.1 if the card cannot run it.
+- Original image, FSR 3.1, FSR 4, or DLSS. FSR 4 falls back to FSR 3.1 if the card cannot run it. DLSS needs [extra files](#dlss).
 - Native outlines or outlines off.
-- 30 or 60 frames per second.
+- 30 or 60 frames per second, or a variable rate up to 90, 120 or 240 (made for VRR displays).
 - Anisotropic filtering, applied on the next start.
 - Sharpness.
 
 The globe button opens Game language: English, Français, Deutsch or Español. It sets the game text and the trophies, on the next Play. Voices stay in Japanese. The EN/FR button only changes the launcher.
 
 This build includes the v1.1 graphics presets. In game, Insert opens the overlay. Graphics preset is Max, High, Medium, or Lowest. Max is the game's own effects.
+
+The Effects tab of the overlay sets the game's effects one by one. "Original" keeps what the game and the preset chose.
+
+## DLSS
+
+DLSS, DLAA and Frame Generation need a GeForce RTX card (RTX 40 series or newer for Frame Generation) and three files beside `bin/ps4rt.exe`:
+
+- `ps4rt_dlss.dll`, the bridge between this runtime and DLSS
+- `nvngx_dlss.dll` and `nvngx_dlssg.dll`, from NVIDIA
+
+They are not in the download or in this repository, because they contain NVIDIA code under NVIDIA's own licence. Without them everything else works, and the overlay does not offer DLSS. To make them, from a checkout of this repository:
+
+1. Install the Visual Studio C++ build tools, and the Vulkan headers.
+2. Get NVIDIA's SDK: `git clone https://github.com/NVIDIA/DLSS out/dlss-sdk`. Its licence is `LICENSE.txt` in that folder.
+3. Run `powershell -ExecutionPolicy Bypass -File gpu/dlss_bridge/build.ps1 -VulkanInclude <folder that holds vulkan/vulkan.h>`.
+4. Copy the three DLLs from `out/dlss` into `bin`.
+
+Use a bridge built from the same version as `ps4rt.exe`. Then choose DLSS in the overlay (Insert). Internal resolution "Native" gives DLAA.
 
 ## Picture and music
 
