@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ps4rt_overlay.h"
+#include "ps4rt_title_art.h"
 
 #include <algorithm>
 #include <array>
@@ -472,6 +473,13 @@ const LanguageChoices& GameLanguages() {
     return choices;
 }
 
+void IntroRow() {
+    CheckRow("Skip intro", Ps4RtSettings::Get().skip_intro,
+             "Starts at the title screen, without the autosave notice, the SEGA logo and the opening "
+             "movie. The title screen still plays the movie when left alone. Applies from the "
+             "next start of the game.");
+}
+
 // Game language: the console language Sakura Wars reads when it starts. Shown only when the
 // launcher offers choices that include the language this launch uses.
 void LanguageRow() {
@@ -491,6 +499,7 @@ void GameTab() {
         ImGui::SeparatorText("Language");
         if (BeginRows("##language")) {
             LanguageRow();
+            IntroRow();
             ImGui::EndTable();
         }
     }
@@ -628,6 +637,18 @@ void CompactGraphics() {
         ChoiceRow("Display mode", s.display_mode, Ps4RtGraphics::DisplayModeNames.data(),
                   nullptr, Ps4RtGraphics::DisplayModeCount,
                   "Windowed, borderless window or fullscreen. Applies immediately.");
+        int scene_w, scene_h;
+        Ps4RtSettings::SceneSize(scene_w, scene_h);
+        if (scene_w * 9 > scene_h * 16 + 9) {
+            CheckRow("Keep menus at 16:9", s.menus_16x9,
+                     "For ultrawide: the title screen, menus and other 2D screens keep their original "
+                     "shape with black bars at the sides. Off stretches some of their background "
+                     "pictures over the whole width. The 3D game is not affected. Applies live.");
+        }
+        if (scene_w * 9 > scene_h * 16 + 9 && Ps4RtTitleArt::Available()) {
+            CheckRow("Title side pictures", s.title_art,
+                     "Your title-left.png and title-right.png beside the title screen. Applies live.");
+        }
         CheckRow("FPS counter", s.show_fps, "Shows the frame rate in a corner of the screen. Applies live.");
         const char* providers[5] = {"Off / Original", "FSR 1", "FSR 3.1"};
         int provider_values[5] = {Ps4RtSettings::UpscalerOff, Ps4RtSettings::UpscalerFsr1,
@@ -686,6 +707,7 @@ void CompactGraphics() {
         Help("Optional sharpening. 0% disables it; larger values can add halos around edges. Applies live.");
         ImGui::PopID();
         LanguageRow();
+        IntroRow();
         ImGui::EndTable();
     }
     // Each row's notes (live or on restart, render scale, FSR problems) are in its footnote;
@@ -1619,6 +1641,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
             std::fprintf(stderr, "Overlay: Sakura menu art unavailable or invalid: %s\n", path);
         }
     }
+    Ps4RtTitleArt::Load();
     menu_sounds.Init(); // SDL3 audio failure does not prevent gameplay or opening the menu.
     overlay_instance = &instance;
     initialized = true;
@@ -1913,7 +1936,8 @@ void SetLoading(bool active, u32 done, u32 total) {
 bool Visible() {
     const auto& s = Ps4RtSettings::Get();
     return initialized && (loading || background_total || menu_open || text_entry_active || choice_active ||
-                           choice_retiring || s.show_fps || NoticeActive() || Ps4RtAchievementsUi::Pending());
+                           choice_retiring || s.show_fps || NoticeActive() || Ps4RtAchievementsUi::Pending() ||
+                           Ps4RtTitleArt::Visible());
 }
 
 bool CapturesInput() {
@@ -1977,6 +2001,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     cancel_was_editing = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::GetActiveID();
     cancel_was_in_child_panel = Ps4RtMenuNavigation::ChildPanelFocused();
     ImGui::NewFrame();
+    Ps4RtTitleArt::Draw(io.DisplaySize.x, io.DisplaySize.y, io.DeltaTime);
     if (loading) {
         LoadingScreen();
     }

@@ -12,6 +12,7 @@
 #include "ps4rt_effects.h"
 #include "ps4rt_gpu_workarounds.h"
 #include "ps4rt_settings.h"
+#include "ps4rt_title_art.h"
 #include "video_core/texture_cache/ps4rt_transition.h"
 
 #include "video_core/renderer_vulkan/vk_render_options.h"
@@ -997,6 +998,21 @@ void Rasterizer::PrepareCanvasClip(const GraphicsPipeline* pipeline) {
     const auto& ci = texture_cache.GetImage(cb_descs[0].first).info;
     const s32 w = s32(ci.size.width), h = s32(ci.size.height);
     const s32 canvas = s32(std::lround(h * 16.0 / 9.0));
+    if (vs == SakuraScene::FrameUiVs &&
+        Ps4RtSettings::Get().effects[Ps4RtEffects::MenuBlur].load() != 0) {
+        // The blur behind the pause menu: a blurred copy of this layer at half its size, drawn
+        // back over the canvas in nine pieces. Hidden on request: nothing of them is drawn.
+        const auto* fs_info = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        if (fs_info && fs_info->images.size() == 1) {
+            const auto sh = fs_info->images[0].GetSharp(*fs_info);
+            if (s32(sh.width) + 1 == w / 2 && s32(sh.height) + 1 == h / 2 &&
+                sh.GetDataFmt() == AmdGpu::DataFormat::Format8_8_8_8) {
+                clip.x0 = clip.x1 = 0;
+                clip.active = true;
+                return;
+            }
+        }
+    }
     if (w <= canvas + 2) return; // 16:9 or narrower
     if (ci.guest_address == clip.ui_layer &&
         std::find(std::begin(SakuraScene::HudParticleVs), std::end(SakuraScene::HudParticleVs), vs) !=
@@ -1020,6 +1036,7 @@ void Rasterizer::PrepareCanvasClip(const GraphicsPipeline* pipeline) {
             if (fs_info->images.empty() && ndc[2] - ndc[0] > 2.0f * (c - tol) &&
                 ndc[1] < -1.0f + tol && ndc[3] > 1.0f - tol) {
                 ui_stretch = 1.0f / c;
+                if (ndc[0] < -c + tol && ndc[2] > c - tol) Ps4RtTitleArt::OnFade();
             }
             // A full-screen 16:9 picture (1920x1080) covering the canvas (the Battle Report map,
             // also while it zooms in from 1.1x; still backgrounds) makes this a 16:9 screen even
@@ -1031,21 +1048,39 @@ void Rasterizer::PrepareCanvasClip(const GraphicsPipeline* pipeline) {
                 tw = u32(sh.width) + 1;
                 th = u32(sh.height) + 1;
             }
+            if (tw == 3388 && th == 1656) Ps4RtTitleArt::OnPainting();
+            if (tw == 1084 && th == 512) Ps4RtTitleArt::OnLogo();
+            const bool keep_shape = Ps4RtSettings::Get().menus_16x9 || // menu option
+                                    (Ps4RtTitleArt::Active() && Ps4RtTitleArt::PaintingShown());
             const bool covers = ndc[0] < -c + tol && ndc[2] > c - tol && ndc[1] < -1.0f + tol &&
                                 ndc[3] > 1.0f - tol;
             if (covers && tw == 1920 && th == 1080) clip.backdrop = true;
+            // Story pictures (the prologue) are layers from a 4096x4096 picture sheet (format 41)
+            // over the scene: one covers the canvas, others reach beyond it, with seams between
+            // them on a wide screen. Menus kept at 16:9 includes these.
+            if (keep_shape && covers && tw == 4096 && th == 4096 &&
+                u32(fs_info->images[0].GetSharp(*fs_info).GetDataFmt()) == 41) {
+                clip.backdrop = true;
+            }
             // Other full-screen backgrounds drawn past both edges of the canvas (the sky behind
             // the broadcast frame in cutscenes, 1000x600 at about 1.09x): overscanned so that no
             // edge shows on a 16:9 screen, so stretch them over the width. Pictures exactly on
             // the canvas (the pause menu's grid) do not qualify.
             if (covers && tw && !(tw == 1920 && th == 1080) && ui_stretch == 1.0f &&
                 ndc[0] < -c - tol && ndc[2] > c + tol) {
-                ui_stretch = 1.0f / c;
+                // Kept at 16:9 on request: the broadcast's sky and 2D screens get black sides.
+                // Any other picture over the 3D world is an overlay for the whole view.
+                if (keep_shape && (!clip.scene || clip.backdrop || (tw == 1000 && th == 600))) {
+                    clip.backdrop = true;
+                } else {
+                    ui_stretch = 1.0f / c;
+                }
             }
             // Title screen: a parallax painting authored for 16:9 (no art left of the 16:9
             // area), marked by its 3388x1656 sky. Its painted layers (format 41, at least 1024
             // wide) are stretched over the width; the logo and text keep their shape and layout.
-            if (tw == 3388 && th == 1656) clip.title = true;
+            // With menus kept at 16:9 it is clipped to the canvas like any other 2D screen.
+            if (tw == 3388 && th == 1656) (keep_shape ? clip.backdrop : clip.title) = true;
             if (clip.title && tw >= 1024 &&
                 u32(fs_info->images[0].GetSharp(*fs_info).GetDataFmt()) == 41) {
                 ui_stretch = 1.0f / c;

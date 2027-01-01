@@ -10,7 +10,7 @@ namespace Ps4RtEffects {
 
 enum Option : int {
     Reflections, ScreenReflections, AmbientOcclusion, ContactShadows, CharacterShadows, DepthOfField,
-    MotionBlur, Bloom, SoftGlow, LightShafts, VolumetricFog, HeatHaze, ChromaticAberration, Vignette,
+    MotionBlur, Bloom, SoftGlow, LightShafts, VolumetricFog, HeatHaze, ChromaticAberration, Vignette, SharpText, MenuBlur,
     OptionCount
 };
 
@@ -35,9 +35,10 @@ inline constexpr std::array<OptionInfo, OptionCount> Options = {{
      "The soft shadows under characters. Applies live."},
     {"character_shadows", "Character close-up shadows", {"Original", "Off"}, 2,
      "Fine shadows of hair and clothes on characters, mostly seen in cutscenes. Applies live."},
-    {"dof", "Depth of field", {"Original", "Off", "Full resolution"}, 3,
-     "The blur in front of and behind the focus. Off also removes some battle effects such as "
-     "sword trails. Full resolution is smoother and heavier. Applies live."},
+    {"dof", "Depth of field", {"Original", "Off", "Full resolution", "Half resolution"}, 4,
+     "The blur in front of and behind the focus. Half resolution makes the blur itself softer but "
+     "is only slightly faster, as most of its cost is elsewhere. Off is the setting that wins frame "
+     "rate; it also removes some battle effects such as sword trails. Applies live."},
     {"motion_blur", "Motion blur", {"Original", "Off"}, 2, "Blur while the camera moves. Applies live."},
     {"bloom", "Bloom", {"Original", "Off"}, 2, "The glow around bright lights. Applies live."},
     {"soft_glow", "Soft glow", {"Original", "Off"}, 2,
@@ -49,6 +50,13 @@ inline constexpr std::array<OptionInfo, OptionCount> Options = {{
     {"chromatic_aberration", "Chromatic aberration", {"Original", "Off"}, 2,
      "Colour fringes towards the edges of the picture. Applies live."},
     {"vignette", "Vignette", {"Original", "Off"}, 2, "Darkened or tinted edges. Applies live."},
+    {"sharp_text", "Text", {"Original", "Sharp"}, 2,
+     "Dialogue and subtitles. The game draws letters for 1080p and stretches them to larger sizes, "
+     "which looks soft. Sharp draws them for the output resolution; where they are does not change. "
+     "Letters already shown keep their look until the game draws them anew or restarts."},
+    {"menu_blur", "Menu background blur", {"Original", "Off"}, 2,
+     "The blurred picture of the game behind the pause menu. It only covers the 16:9 middle of the "
+     "screen, which shows on ultrawide. Off keeps the background sharp. Applies live."},
 }};
 
 } // namespace Ps4RtEffects

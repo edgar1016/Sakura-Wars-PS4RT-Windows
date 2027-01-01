@@ -61,5 +61,19 @@ int main() {
         std::memcpy(&s, p.data() + 0x258, 4);
         assert(s == 32.0f && p[0x5e1] == 0 && p[0x5e0] == 1);
     }
+    for (const int wanted : {2, 3}) { // depth of field: full and half resolution, whatever the game had
+        for (const std::uint8_t had : {0, 1, 2}) {
+            auto p = game;
+            p[0x400] = had;
+            const auto before = p;
+            Wanted w;
+            w.options[DepthOfField] = wanted;
+            Changes c;
+            Override(p.data(), w, c);
+            assert(p[0x400] == wanted - 2 && p[0x3d0] == before[0x3d0]);
+            Restore(p.data(), c);
+            assert(p == before);
+        }
+    }
     std::printf("effects-test OK\n");
 }

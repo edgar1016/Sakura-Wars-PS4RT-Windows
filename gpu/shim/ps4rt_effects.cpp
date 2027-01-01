@@ -126,7 +126,8 @@ void Override(std::uint8_t* p, const Wanted& w, Changes& c) {
     off(ContactShadows, {0x670});
     off(CharacterShadows, {0xd20});
     off(DepthOfField, {0x3d0});
-    if (w.options[DepthOfField] == 2) byte(0x400, 0);
+    if (w.options[DepthOfField] == 2) byte(0x400, 0); // full
+    if (w.options[DepthOfField] == 3) byte(0x400, 1); // half
     off(MotionBlur, {0x640});
     off(Bloom, {0x2b0});
     off(SoftGlow, {0xa60});

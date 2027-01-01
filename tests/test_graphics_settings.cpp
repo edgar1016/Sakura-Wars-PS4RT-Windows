@@ -167,13 +167,13 @@ int main() {
     }
     unsetenv("PS4RT_LANGUAGE");
     unsetenv("PS4RT_LANGUAGE_CHOICES");
-    assert(!Get().frame_gen);
-    Get().frame_gen = true;
+    assert(Get().title_art && !Get().frame_gen && !Get().menus_16x9 && !Get().skip_intro);
+    Get().frame_gen = Get().menus_16x9 = Get().skip_intro = true;
     Save();
-    Get().frame_gen = false;
+    Get().frame_gen = Get().menus_16x9 = Get().skip_intro = false;
     Load();
-    assert(Get().frame_gen);
-    Get().frame_gen = false;
+    assert(Get().frame_gen && Get().menus_16x9 && Get().skip_intro);
+    Get().frame_gen = Get().menus_16x9 = Get().skip_intro = false;
     Save();
     unlink(path);
     std::puts("PASS: native-scene settings persistence, native-port defaults, resolution choices and the pending game-language protocol");

@@ -7,6 +7,13 @@
 > - **Effects tab** in the in-game menu: reflections, ambient occlusion, depth of field, motion blur, bloom and more, each on its own.
 > - **Cutscene fix**: DLSS, FSR and TAA now stay on in cutscenes. Before, they dropped out there and edges turned jagged.
 > - **Launcher fix**: pressing Play keeps the settings made in the in-game menu.
+>
+> Newer than that download, so far only in this branch:
+>
+> - **Skip intro**: straight to the title screen, without the autosave notice, logos and opening movie.
+> - **Ultrawide**: keep menus and 2D screens at 16:9, and add your own pictures beside the title screen ([INSTALL.md](INSTALL.md#ultrawide)).
+> - **Sharp text** for dialogue and subtitles above 1080p, **no blur behind the pause menu**, and **half-resolution depth of field**, all in the Effects tab.
+> - **Faster start with DLC**: installed DLC is no longer extracted again on every Play.
 
 Windows port of [Sakura-Wars-PS4RT](https://github.com/HekamiAeon/Sakura-Wars-PS4RT), built from tag **v1.2**, commit `b45cfaa`, with the Windows changes it needs. The branch `windows` is the default branch.
 

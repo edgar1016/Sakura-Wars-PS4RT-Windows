@@ -43,6 +43,8 @@ void SceneSize(int& width, int& height);
 /// The game's display buffer size this launch (the engine's --res): the scene size for the
 /// Internal resolution (src/loader.c), else 1920x1080.
 void GameDisplaySize(int& width, int& height);
+/// The file the settings are kept in.
+const char* ConfigPath();
 /// The FSR output (live): output_res fitted to the scene aspect (never stretched),
 /// or the scene size for Native or a choice that does not fit this internal resolution.
 void FsrOutputSize(int& width, int& height);
@@ -68,6 +70,9 @@ struct Values {
     std::atomic<float> reactive_max{0.9f};
     std::atomic<int> debug_view{DebugNone};
     std::atomic<bool> show_fps{false};
+    std::atomic<bool> title_art{true};   ///< ultrawide: the player's pictures beside the title (ps4rt_title_art.h)
+    std::atomic<bool> skip_intro{false}; ///< no SEGA logo and opening movie at startup
+    std::atomic<bool> menus_16x9{false}; ///< ultrawide: title and 2D screens stay 16:9, nothing stretched
     /// Performance overlay (ps4rt_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.

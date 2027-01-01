@@ -84,6 +84,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.reactive_max = Clamp(f, 0.0f, 1.0f);
     } else if (key == "debug_view") {
         v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
+    } else if (key == "title_art") {
+        v.title_art = i != 0;
+    } else if (key == "skip_intro") {
+        v.skip_intro = i != 0;
+    } else if (key == "menus_16x9") {
+        v.menus_16x9 = i != 0;
     } else if (key == "show_fps") {
         v.show_fps = i != 0;
     } else if (key == "display_mode") {
@@ -341,12 +347,13 @@ void Save() {
                  "# ps4rt settings (in-game menu: Insert / R3+L2)\n"
                  "upscaler=%s\npreset=%d\nsharpen=%d\nsharpness=%.2f\njitter=%d\n"
                  "reactive=%d\nobject_motion=%d\nreactive_scale=%.2f\nreactive_threshold=%.2f\nreactive_max=%.2f\n"
-                 "debug_view=%d\nshow_fps=%d\nfsr4_auto_exposure=%d\nfsr4_invert_jitter=%d\n",
+                 "debug_view=%d\nshow_fps=%d\nmenus_16x9=%d\nskip_intro=%d\ntitle_art=%d\nfsr4_auto_exposure=%d\nfsr4_invert_jitter=%d\n",
                  UpscalerName(v.upscaler), v.preset.load(), int(v.sharpen.load()),
                  v.sharpness.load(), int(v.jitter.load()), int(v.reactive.load()),
                  int(v.object_motion.load()),
                  v.reactive_scale.load(), v.reactive_threshold.load(), v.reactive_max.load(),
-                 v.debug_view.load(), int(v.show_fps.load()),
+                 v.debug_view.load(), int(v.show_fps.load()), int(v.menus_16x9.load()), int(v.skip_intro.load()),
+                 int(v.title_art.load()),
                  int(v.fsr4_auto_exposure.load()), int(v.fsr4_invert_jitter.load()));
     if (v.output_res == OutputNative) std::fprintf(file, "output_res=native\n");
     else std::fprintf(file, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
@@ -426,6 +433,10 @@ void SceneSize(int& width, int& height) {
     }();
     width = size.first;
     height = size.second;
+}
+
+const char* ConfigPath() {
+    return Path();
 }
 
 void GameDisplaySize(int& width, int& height) {

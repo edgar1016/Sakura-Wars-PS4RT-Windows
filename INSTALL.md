@@ -58,12 +58,20 @@ Settings this build actually exposes:
 - 30 or 60 frames per second, or a variable rate up to 90, 120 or 240 (made for VRR displays).
 - Anisotropic filtering, applied on the next start.
 - Sharpness.
+- Skip intro: starts at the title screen, from the next start of the game.
+- Keep menus at 16:9, on [ultrawide](#ultrawide) screens.
 
 The globe button opens Game language: English, Français, Deutsch or Español. It sets the game text and the trophies, on the next Play. Voices stay in Japanese. The EN/FR button only changes the launcher.
 
 This build includes the v1.1 graphics presets. In game, Insert opens the overlay. Graphics preset is Max, High, Medium, or Lowest. Max is the game's own effects.
 
-The Effects tab of the overlay sets the game's effects one by one. "Original" keeps what the game and the preset chose.
+The Effects tab of the overlay sets the game's effects one by one. "Original" keeps what the game and the preset chose. Three of them are about menus and text: "Text" draws dialogue and subtitles for the output resolution, "Menu background blur" removes the blur behind the pause menu, and "Depth of field" can be turned off for a higher frame rate (half resolution gains little).
+
+## Ultrawide
+
+"Keep menus at 16:9" in the overlay shows the title screen, menus and 2D pictures in their original shape, with black sides, instead of stretching some of them. The 3D game still fills the screen.
+
+The sides of the title screen can show pictures of your own. None come with the port. Put `title-left.png` and `title-right.png` in `out/CUSA16429`, next to `ps4rt.ini`. For a 5120x1440 screen each is 1440x1440: 1280 pixels for the side, and 160 that reach over the game's picture and should fade out to transparent. Other sizes are scaled to the height of the screen. "Title side pictures" in the overlay turns them off.
 
 ## DLSS
 

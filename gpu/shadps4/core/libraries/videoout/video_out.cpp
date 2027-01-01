@@ -13,6 +13,8 @@
 #include "core/platform.h"
 #include "ps4rt_framerate.h"
 #include "ps4rt_effects.h"
+#include "ps4rt_intro.h"
+#include "ps4rt_text.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
@@ -150,6 +152,10 @@ static void ApplyGameFramerate() {
                            &runtime_image_size ? runtime_image_size : 0);
     Ps4RtEffects::OnFlip(&runtime_image_base ? runtime_image_base : 0,
                          &runtime_image_size ? runtime_image_size : 0);
+    Ps4RtIntro::OnFlip(&runtime_image_base ? runtime_image_base : 0,
+                       &runtime_image_size ? runtime_image_size : 0);
+    Ps4RtText::OnFlip(&runtime_image_base ? runtime_image_base : 0,
+                      &runtime_image_size ? runtime_image_size : 0);
 }
 
 s32 PS4_SYSV_ABI sceVideoOutSetFlipRate(s32 handle, s32 rate) {
