@@ -173,8 +173,8 @@
         pathsHint: "The picker returns the full Windows path. Every PKG in a DLC folder is included.",
         game: "Game folder", update: "Update", browse: "Browse", chooseFolder: "Choose folder", remove: "Remove",
         output: "Output", window: "Window", windowed: "Windowed", borderless: "Borderless", fullscreen: "Fullscreen",
-        scale: "Upscaling", original: "Original image", outlines: "Outlines", nativeLines: "Native", cutLines: "Off",
-        rate: "Frame rate", aniso: "Anisotropic, on restart", gameDefault: "Game", sharpness: "Sharpness",
+        scale: "Upscaling", original: "Original image", outlines: "Outlines", nativeLines: "Native", nativeOutput: "Native", cutLines: "Off",
+        rate: "Frame rate", upTo: "Up to", aniso: "Anisotropic, on restart", gameDefault: "Game", sharpness: "Sharpness",
         pickerOpen: "Picker open.", pickFail: "Could not select.", dlcTaken: " DLC taken from the folder.",
         launching: "The game is starting. The log opens separately.", launchFail: "Could not start.",
         "picker-unavailable": "The Windows picker is not available here.",
@@ -192,8 +192,8 @@
         pathsHint: "Le sélecteur renvoie le chemin Windows complet. Les DLC d'un dossier sont tous pris.",
         game: "Dossier du jeu", update: "Mise à jour", browse: "Parcourir", chooseFolder: "Choisir le dossier", remove: "Retirer",
         output: "Sortie", window: "Fenêtre", windowed: "Fenêtré", borderless: "Sans bordure", fullscreen: "Plein écran",
-        scale: "Mise à l'échelle", original: "Image d'origine", outlines: "Contours", nativeLines: "Natifs", cutLines: "Coupés",
-        rate: "Cadence", aniso: "Anisotrope, au redémarrage", gameDefault: "Jeu", sharpness: "Netteté",
+        scale: "Mise à l'échelle", original: "Image d'origine", outlines: "Contours", nativeLines: "Natifs", nativeOutput: "Native", cutLines: "Coupés",
+        rate: "Cadence", upTo: "Jusqu'à", aniso: "Anisotrope, au redémarrage", gameDefault: "Jeu", sharpness: "Netteté",
         pickerOpen: "Sélecteur ouvert.", pickFail: "Sélection impossible.", dlcTaken: " DLC pris dans le dossier.",
         launching: "Le jeu démarre. Le journal s'ouvre à part.", launchFail: "Lancement impossible.",
         "picker-unavailable": "Le sélecteur Windows n'est pas disponible ici.",
@@ -290,11 +290,11 @@
       const grid = document.querySelector("#settings-grid");
       const sharp = state.settings.sharpen ? Math.round(Number(state.settings.sharpness || 0) * 100) : 0;
       grid.replaceChildren(
-        choices(t("output"), state.settings.outputRes, [{ id: "1", label: "1920 × 1080" }, { id: "2", label: "2560 × 1440" }, { id: "3", label: "3840 × 2160" }], (id) => patch({ outputRes: Number(id) })),
+        choices(t("output"), state.settings.outputRes, [{ id: "0", label: t("nativeOutput") }, { id: "1", label: "1920 × 1080" }, { id: "2", label: "2560 × 1440" }, { id: "3", label: "3840 × 2160" }, { id: "4", label: "3440 × 1440" }, { id: "5", label: "3840 × 1440" }, { id: "6", label: "5120 × 1440" }], (id) => patch({ outputRes: Number(id) })),
         choices(t("window"), state.settings.displayMode, [{ id: "windowed", label: t("windowed") }, { id: "borderless", label: t("borderless") }, { id: "fullscreen", label: t("fullscreen") }], (id) => patch({ displayMode: id })),
-        choices(t("scale"), state.settings.upscaler, [{ id: "off", label: t("original") }, { id: "fsr3", label: "FSR 3.1" }, { id: "fsr4", label: "FSR 4" }], (id) => patch({ upscaler: id })),
+        choices(t("scale"), state.settings.upscaler, [{ id: "off", label: t("original") }, { id: "fsr3", label: "FSR 3.1" }, { id: "fsr4", label: "FSR 4" }, { id: "dlss", label: "DLSS (RTX)" }], (id) => patch({ upscaler: id })),
         choices(t("outlines"), state.settings.outlines, [{ id: "0", label: t("nativeLines") }, { id: "2", label: t("cutLines") }], (id) => patch({ outlines: Number(id) })),
-        choices(t("rate"), Number(state.settings.framerate) >= 60 ? 60 : 30, [{ id: "30", label: "30" }, { id: "60", label: "60" }], (id) => patch({ framerate: Number(id) })),
+        choices(t("rate"), Number(state.settings.framerate) || 30, [{ id: "30", label: "30" }, { id: "60", label: "60" }, { id: "90", label: t("upTo") + " 90 (VRR)" }, { id: "120", label: t("upTo") + " 120 (VRR)" }, { id: "240", label: t("upTo") + " 240 (VRR)" }], (id) => patch({ framerate: Number(id) })),
         choices(t("aniso"), state.settings.anisotropy, [0, 2, 4, 8, 16].map((n) => ({ id: String(n), label: n ? n + "×" : t("gameDefault") })), (id) => patch({ anisotropy: Number(id) }))
       );
       const sharpLabel = document.createElement("label");
@@ -367,14 +367,32 @@
       }
     }
 
-    async function save() {
-      await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: state.settings, paths: state.paths }) });
+    // Only the changed settings are sent: the in-game menu may have changed the others.
+    let saving = Promise.resolve();
+    function save(settings = {}) {
+      const body = JSON.stringify({ settings, paths: state.paths });
+      saving = saving.then(() => fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body })).catch(() => {});
+      return saving;
     }
+
+    async function refresh() {
+      const before = saving;
+      await before;
+      try {
+        const response = await fetch("/api/state");
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (saving !== before) return;
+        Object.assign(state.settings, payload.settings || {});
+        render();
+      } catch (error) {}
+    }
+    addEventListener("focus", refresh);
 
     function patch(partial) {
       Object.assign(state.settings, partial);
       render();
-      save();
+      save(partial);
     }
 
     async function pick(kind) {
@@ -441,7 +459,8 @@
       else audio.pause();
     });
     document.querySelector("#play").addEventListener("click", async () => {
-      const response = await fetch("/api/play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: state.settings, paths: state.paths }) });
+      await saving;
+      const response = await fetch("/api/play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paths: state.paths }) });
       const payload = await response.json();
       if (response.ok) audio.pause();
       showNote(response.ok ? t("launching") : (payload.error ? explain(payload.error) : t("launchFail")));
@@ -469,7 +488,7 @@
       lang = lang === "en" ? "fr" : "en";
       state.settings.lang = lang;
       render();
-      save();
+      save({ lang });
     });
   </script>
 </body>

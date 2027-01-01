@@ -25,8 +25,12 @@ MEDIA = {
     "hero.webp": "image/webp",
     "theme.mp3": "audio/mpeg",
 }
-OUTPUTS = {1: "1920x1080", 2: "2560x1440", 3: "3840x2160"}
-OUTPUT_FLAG = {1: "1080", 2: "1440", 3: "4k"}
+# The game's own list and order (gpu/shim/ps4rt_settings.h OutputWidths).
+OUTPUTS = {1: "1920x1080", 2: "2560x1440", 3: "3840x2160",
+           4: "3440x1440", 5: "3840x1440", 6: "5120x1440"}
+UPSCALERS = ("off", "fsr1", "fsr3", "fsr4", "dlss")
+FRAMERATES = (30, 60, 90, 120, 240)  # above 60: the variable modes' limits
+DISPLAY_MODES = ("windowed", "borderless", "fullscreen")
 LOCK = threading.Lock()
 PROCESS = {"handle": None}
 TROPHY_CACHE = {"path": "", "stamp": 0.0, "catalog": None}
@@ -59,6 +63,8 @@ def load_state():
         state["paths"]["dlc"] = [str(item) for item in dlc if str(item).strip()]
     except (OSError, json.JSONDecodeError, AttributeError):
         pass
+    # The in-game menu changes these too: what the game saved last wins.
+    state["settings"].update(settings_from_game())
     return state
 
 
@@ -80,36 +86,94 @@ def media_info():
     return {"hero": hero, "track": (folder / "theme.mp3").is_file()}
 
 
-def ini_text(settings):
-    output = OUTPUTS.get(int(settings.get("outputRes") or 1), "1920x1080")
+def game_ini():
+    """The settings file the game itself reads and saves (in-game menu: Insert)."""
+    return ROOT / "out" / "CUSA16429" / "ps4rt.ini"
+
+
+def ini_values(settings):
+    """The game's ini keys for the settings this launcher offers."""
     sharp = float(settings.get("sharpness") or 0)
-    sharpen = 1 if settings.get("sharpen") and sharp > 0 else 0
-    upscaler = settings.get("upscaler") if settings.get("upscaler") in ("off", "fsr3", "fsr4") else "off"
-    mode = settings.get("displayMode") if settings.get("displayMode") in ("windowed", "borderless", "fullscreen") else "windowed"
-    lines = [
-        "upscaler=" + upscaler,
-        "sharpen=" + str(sharpen),
-        "sharpness={:.2f}".format(sharp if sharpen else 0),
-        "output_res=" + output,
-        "display_mode=" + mode,
-        "outlines=" + ("2" if int(settings.get("outlines") or 0) == 2 else "0"),
-        "framerate=" + ("60" if int(settings.get("framerate") or 30) >= 60 else "30"),
-        "anisotropy=" + str(int(settings.get("anisotropy") or 0)),
-        "preset=0",
-        "rcas=0",
-        "fsr1=0",
-        "spatial_aa=0",
-        "",
-    ]
-    return "\n".join(lines)
+    sharpen = bool(settings.get("sharpen")) and sharp > 0
+    upscaler = settings.get("upscaler")
+    mode = settings.get("displayMode")
+    return {
+        "upscaler": upscaler if upscaler in UPSCALERS else "off",
+        "sharpen": "1" if sharpen else "0",
+        "sharpness": "{:.2f}".format(sharp if sharpen else 0),
+        "output_res": OUTPUTS.get(int(settings.get("outputRes") or 0), "native"),
+        "display_mode": mode if mode in DISPLAY_MODES else "windowed",
+        "outlines": "2" if int(settings.get("outlines") or 0) == 2 else "0",
+        "framerate": str(rate) if (rate := int(settings.get("framerate") or 30)) in FRAMERATES else "30",
+        "anisotropy": str(int(settings.get("anisotropy") or 0)),
+    }
 
 
-def write_ini(settings):
-    text = ini_text(settings)
-    (ROOT / "ps4rt.ini").write_text(text, encoding="utf-8")
-    target = ROOT / "out" / "CUSA16429"
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "ps4rt.ini").write_text(text, encoding="utf-8")
+def settings_from_game():
+    """What the game's ini says for the settings this launcher offers; {} before the first run."""
+    try:
+        lines = game_ini().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    ini = {key.strip(): value.strip() for key, sep, value in (line.partition("=") for line in lines) if sep}
+    found = {}
+    if ini.get("upscaler") in UPSCALERS:
+        found["upscaler"] = ini["upscaler"]
+    if ini.get("display_mode") in DISPLAY_MODES:
+        found["displayMode"] = ini["display_mode"]
+    for number, size in {0: "native", **OUTPUTS}.items():
+        if ini.get("output_res") == size:
+            found["outputRes"] = number
+    for key, name, convert in (("outlines", "outlines", int), ("framerate", "framerate", int),
+                               ("anisotropy", "anisotropy", int), ("sharpness", "sharpness", float),
+                               ("sharpen", "sharpen", lambda text: int(text) != 0)):
+        try:
+            found[name] = convert(ini[key])
+        except (KeyError, ValueError):
+            pass
+    return found
+
+
+def write_ini(values):
+    """Set these keys in the game's ini, keeping every other line: the in-game menu has more
+    settings (Internal resolution, overlay, ...) than this launcher."""
+    target = game_ini()
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    left = dict(values)
+    out = []
+    for line in lines:
+        key = line.partition("=")[0].strip()
+        if "=" in line and key in values:
+            if key in left:
+                out.append(key + "=" + left.pop(key))
+        else:
+            out.append(line)
+    out += [key + "=" + value for key, value in left.items()]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".launcher-tmp")
+    temp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.replace(temp, target)
+
+
+def update_state(payload):
+    """Save what the page changed. `settings` holds only the changed ones."""
+    state = load_state()
+    changed = payload.get("settings")
+    if isinstance(changed, dict) and changed:
+        before = ini_values(state["settings"])
+        state["settings"].update(changed)
+        after = ini_values(state["settings"])
+        values = {key: value for key, value in after.items() if value != before[key]}
+        if values:
+            write_ini(values)
+    if isinstance(payload.get("paths"), dict):
+        state["paths"].update(payload["paths"])
+        state["paths"]["dlc"] = [str(item) for item in state["paths"].get("dlc") or [] if str(item).strip()]
+    save_state(state)
+    return state
 
 
 def powershell(script):
@@ -207,7 +271,7 @@ def launch(state):
         raise RuntimeError("need-game")
     if not Path(game).is_dir():
         raise RuntimeError("missing-game")
-    write_ini(state["settings"])
+    write_ini(ini_values(state["settings"]))
     save_state(state)
     command = [console_python(), str(ROOT / "scripts" / "ps4rt_launch.py"), "--game", game]
     update = str(state["paths"].get("update") or "").strip()
@@ -216,12 +280,6 @@ def launch(state):
     for pkg in state["paths"].get("dlc") or []:
         if str(pkg).strip():
             command += ["--dlc-pkg", str(pkg)]
-    output = int(state["settings"].get("outputRes") or 1)
-    upscaler = state["settings"].get("upscaler") or "off"
-    if upscaler in ("off", "fsr3", "fsr4"):
-        command += ["--upscaler", upscaler]
-    if output in OUTPUT_FLAG:
-        command += ["--output-resolution", OUTPUT_FLAG[output]]
     flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
     bat = ROOT / "lancer-jeu.bat"
     quoted = " ".join('"' + str(part).replace('"', '""') + '"' for part in command)
@@ -325,14 +383,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
             with LOCK:
                 if path == "/api/state":
-                    state = load_state()
-                    if isinstance(payload.get("settings"), dict):
-                        state["settings"].update(payload["settings"])
-                    if isinstance(payload.get("paths"), dict):
-                        state["paths"].update(payload["paths"])
-                        state["paths"]["dlc"] = [str(item) for item in state["paths"].get("dlc") or [] if str(item).strip()]
-                    save_state(state)
-                    self.send_json(200, state)
+                    self.send_json(200, update_state(payload))
                     return
                 if path == "/api/browse":
                     found = browse(str(payload.get("kind") or ""))
@@ -342,12 +393,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, state["paths"])
                     return
                 if path == "/api/play":
-                    state = load_state()
-                    if isinstance(payload.get("settings"), dict):
-                        state["settings"].update(payload["settings"])
-                    if isinstance(payload.get("paths"), dict):
-                        state["paths"].update(payload["paths"])
-                    launch(state)
+                    launch(update_state(payload))
                     self.send_json(200, {"ok": True})
                     return
         except Exception as error:
